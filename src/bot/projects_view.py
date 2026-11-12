@@ -17,6 +17,7 @@ from typing import Optional
 from src.bot.templates import (
     STATUS_DISPLAY_CN,
     STATUS_EMOJI,
+    escape_code_entity,
     escape_markdown_v2,
     payment_display_text,
 )
@@ -111,8 +112,9 @@ def render_projects_list(summaries: list[ProjectSummary], *, title: str) -> str:
     for code, raw, items in _group_summaries(summaries):
         rows = [
             [
-                s.project_id,
-                s.package_name or "—",
+                # 表格在 ``` 代码块里：里面的 ` 和 \ 必须转义，否则代码块被截断
+                escape_code_entity(s.project_id),
+                escape_code_entity(s.package_name or "—"),
                 payment_display_text(s),
             ]
             for s in items

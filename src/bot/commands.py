@@ -172,7 +172,7 @@ async def status_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
             await _reply(update, f"🔒 项目 `{p.project_id}` 不在本群映射中。")
             return
 
-    from src.bot.templates import status_display_text
+    from src.bot.templates import escape_code_entity, escape_markdown_v2, status_display_text
     from src.web.filters import humanize_duration
 
     dwell = 0
@@ -180,13 +180,15 @@ async def status_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
         from datetime import datetime, timezone
         dwell = max(0, int((datetime.now(timezone.utc) - p.status_changed_at).total_seconds()))
     status_text = status_display_text(p) or "未知"
-    name_text = p.project_name or "（未命名）"
-    pkg_text = p.package_name or "—"
+    # 项目名来自 sheet,是自由文本 —— "BetGo-Combo Seven" 这种带 - 的名字
+    # 不转义,整条 /status 回复会被 Telegram 拒收。
+    name_text = escape_markdown_v2(p.project_name or "（未命名）")
+    pkg_text = escape_code_entity(p.package_name or "—")
     await _reply(
         update,
-        f"📊 *`{p.project_id}` {name_text}*\n"
+        f"📊 *`{escape_code_entity(p.project_id)}` {name_text}*\n"
         f"▸ 包名：`{pkg_text}`\n"
-        f"▸ 当前状态：`{status_text}`\n"
+        f"▸ 当前状态：`{escape_code_entity(status_text)}`\n"
         f"▸ 停留时长：`{humanize_duration(dwell)}`",
     )
 
@@ -244,10 +246,14 @@ async def force_broadcast_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE
         return
     svc = context.bot_data["broadcast_svc"]
     result = await svc.broadcast_all(skip_if_no_change=True, dryrun=False)
+    from src.bot.templates import escape_markdown_v2
     await _reply(
         update,
-        f"✅ 播报完成: sent={result.get('sent', 0)} skipped={result.get('skipped', 0)} "
-        f"failed={result.get('failed', 0)}",
+        # = 是 MarkdownV2 保留字符,sent=0 这种统计行要转义
+        escape_markdown_v2(
+            f"✅ 播报完成: sent={result.get('sent', 0)} skipped={result.get('skipped', 0)} "
+            f"failed={result.get('failed', 0)}"
+        ),
     )
 
 
@@ -278,7 +284,9 @@ async def dryrun_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
     svc = context.bot_data["broadcast_svc"]
     result = await svc.broadcast_all(skip_if_no_change=True, dryrun=True)
     preview = result.get("preview", "（无预览）")
-    await _reply(update, f"🧪 *Dryrun 预览*\n```\n{preview}\n```")
+    # preview 自带一对 ``` 围栏(render_dryrun_preview),外面不能再套一层 ——
+    # 代码块套代码块,结构本身就是坏的。
+    await _reply(update, preview)
 
 
 # ---------- user_id 监听（hint 给 admin 用） ----------

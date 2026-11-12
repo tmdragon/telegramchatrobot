@@ -81,6 +81,18 @@ def escape_markdown_v2(text: str) -> str:
     return "".join("\\" + ch if ch in _MD2_RESERVED else ch for ch in text)
 
 
+def escape_code_entity(text: str) -> str:
+    """代码实体(``` `...` ```)内部的内容转义。
+
+    跟 escape_markdown_v2 不同：代码实体里 `.` `-` `(` 等保留字符是**合法**的,
+    只有 `` ` `` 和 ``\\`` 需要转义。把 `.` 也转义的话用户会看到
+    "com\\.example\\.game" 这种带反斜杠的包名。
+    """
+    if not text:
+        return text
+    return text.replace("\\", "\\\\").replace("`", "\\`")
+
+
 STATUS_EMOJI: dict[StatusCode, str] = {
     StatusCode.ORDERED: "🔵",
     StatusCode.MAKING: "🟣",
@@ -146,7 +158,9 @@ def _format_status_line(project: Project) -> str:
         return "▸ 当前状态：未知"
     emoji = STATUS_EMOJI.get(project.status, "⚪") if project.status else "⚪"
     text = status_display_text(project) or (project.status.value if project.status else "未知")
-    return f"▸ 当前状态：{emoji} {text}"
+    # 状态原文来自 sheet,是自由文本 —— 必须转义,否则 "制作中(第二版)" 这种
+    # 带括号的写法会让整条播报被 Telegram 拒收(群里一条都收不到)。
+    return f"▸ 当前状态：{emoji} {escape_markdown_v2(text)}"
 
 
 def render_broadcast(
@@ -159,12 +173,12 @@ def render_broadcast(
     responsible_person: Optional[str] = None,
     source_sheet_name: Optional[str] = None,
 ) -> str:
-    name = project.project_name or "（未命名）"
-    pkg = project.package_name or "—"
+    name = escape_markdown_v2(project.project_name or "（未命名）")
+    pkg = escape_code_entity(project.package_name or "—")
     # iOS 项目在标题前加 "[iOS] " 前缀;走 escape_markdown_v2 让 [ ] 转义,
     # 否则 MarkdownV2 parser 会因 reserved 字符拒绝消息。
     platform_prefix = escape_markdown_v2("[iOS] ") if project.platform == "ios" else ""
-    head = f"📊 *{platform_prefix}`{project.project_id}` {name}*"
+    head = f"📊 *{platform_prefix}`{escape_code_entity(project.project_id)}` {name}*"
     if exceeded_threshold:
         head += " ⚠"
     # 显示时区（用户在 cfg.display_timezone 配置，如 Asia/Shanghai）
@@ -183,4 +197,8 @@ def render_broadcast(
 def render_dryrun_preview(project: Project, mapping: Mapping, now: datetime,
                           *, trigger: BroadcastTrigger = BroadcastTrigger.SCHEDULED) -> str:
     body = render_broadcast(project, mapping, now, exceeded_threshold=False, trigger=trigger)
-    return f"🧪 *DRYRUN 预览*\n```\n{body}\n```"
+    # body 里有 `代码实体` 的反引号（项目编号/包名）。整个 body 被塞进 ``` 代码块,
+    # 代码块内必须把 ` 和 \ 转义 —— 否则 Telegram 在第一个裸反引号处截断代码块,
+    # 后半段变成裸文本，预览就乱了。
+    safe_body = body.replace("\\", "\\\\").replace("`", "\\`")
+    return f"🧪 *DRYRUN 预览*\n```\n{safe_body}\n```"

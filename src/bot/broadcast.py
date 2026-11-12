@@ -161,9 +161,15 @@ class BroadcastSvc:
 
         if failed > 0:
             from src.bot.notifications import notify_admin
+            from src.bot.templates import escape_markdown_v2
             await notify_admin(
                 self.bot_service, self.admin_chat_id,
-                f"⚠ 状态变化播报失败: project={project.project_id} failed={failed}",
+                # 整条转义：project= 和 project_id 里的 - 都是保留字符,
+                # 不转义的话这条告警自己也被 Telegram 拒收 —— 播报失败
+                # 就变成完全静默。
+                escape_markdown_v2(
+                    f"⚠ 状态变化播报失败: project={project.project_id} failed={failed}"
+                ),
             )
 
         return {"sent": sent, "skipped": 0, "failed": failed}
@@ -174,11 +180,22 @@ class BroadcastSvc:
         用途：滞留阈值播报等只提醒管理员/内部群、不打扰客户群的场景。
         """
         return await self.broadcast_internal_only_with_text(
-            self._render_internal_text(project)
+            self._render_internal_text(project), escape=False,
         )
 
-    async def broadcast_internal_only_with_text(self, text: str) -> dict:
-        """发任意文本到所有 admin_broadcast_chats（不重渲染模板）。"""
+    async def broadcast_internal_only_with_text(
+        self, text: str, *, escape: bool = True,
+    ) -> dict:
+        """发任意文本到所有 admin_broadcast_chats（不重渲染模板）。
+
+        escape=True（默认）：整段按 MarkdownV2 转义后再发。项目编号里的 "-"
+        （如 TTR-1001）、统计行里的 "="、感叹号都是保留字符，不转义的话
+        Telegram 直接拒收，内部群一条都收不到。
+        已经自己转义好的文案（如 _render_internal_text）传 escape=False。
+        """
+        if escape:
+            from src.bot.templates import escape_markdown_v2
+            text = escape_markdown_v2(text)
         sent = 0
         failed = 0
         for ac in self.admin_broadcast_chats:
@@ -195,16 +212,19 @@ class BroadcastSvc:
     def _render_internal_text(self, project: Project) -> str:
         """渲染"滞留提醒"专用文案：包含项目 ID / 状态 / 停留时长。"""
         from src.web.filters import humanize_duration
-        from src.bot.templates import status_display_text
+        from src.bot.templates import escape_code_entity, escape_markdown_v2, status_display_text
         now = datetime.now(timezone.utc)
         dwell_seconds = 0
         if project.status_changed_at:
             dwell_seconds = max(0, int((now - project.status_changed_at).total_seconds()))
         status_text = status_display_text(project) or "未知"
         name = project.project_name or "（未命名）"
+        # 项目编号带 - (如 TTR-1001) 就是 MarkdownV2 保留字符,不转义的话
+        # 这条内部提醒永远发不出去。
         return (
-            f"⏰ *滞留提醒* — {project.project_id} {name}\n"
-            f"▸ 状态：`{status_text}`\n"
+            f"⏰ *滞留提醒* — {escape_markdown_v2(project.project_id)} "
+            f"{escape_markdown_v2(name)}\n"
+            f"▸ 状态：`{escape_code_entity(status_text)}`\n"
             f"▸ 停留时长：`{humanize_duration(dwell_seconds)}`（超时未变）"
         )
 
@@ -219,12 +239,16 @@ class BroadcastSvc:
         每个 chat_id 一条,失败的计入 failed 但不阻断其他发送。
 
         Args:
-            content: 要发送的文本
+            content: 要发送的文本（纯文本，会按 MarkdownV2 转义后再发）
             chat_ids: 可选白名单;提供时只发给这些 chat_id 的 enabled mappings
 
         Returns:
             {sent, failed, total}
         """
+        from src.bot.templates import escape_markdown_v2
+
+        # 节日预设祝福语里就有 "!"(保留字符) —— 不转义的话整条祝福语发不出去。
+        content = escape_markdown_v2(content)
         self._last_send_error = None
         try:
             mappings: list[Mapping] = await asyncio.to_thread(self.mapping_repo.load_all)
@@ -343,10 +367,13 @@ class BroadcastSvc:
         # 失败汇总 → 管理员告警
         if failed > 0 and not dryrun:
             from src.bot.notifications import notify_admin
+            from src.bot.templates import escape_markdown_v2
 
             await notify_admin(
                 self.bot_service, self.admin_chat_id,
-                f"⚠ 播报部分失败: sent={sent} skipped={skipped} failed={failed}",
+                escape_markdown_v2(
+                    f"⚠ 播报部分失败: sent={sent} skipped={skipped} failed={failed}"
+                ),
             )
 
         result = {

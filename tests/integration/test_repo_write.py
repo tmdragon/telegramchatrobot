@@ -470,7 +470,9 @@ def test_broadcast_custom_to_all_groups_sends_to_enabled_mappings():
     assert "-100B" in sent_chat_ids
     assert "-100C" not in sent_chat_ids
     for c in bot_service.send_message.await_args_list:
-        assert c.args[1] == "节日快乐!"
+        # content 发送前会按 MarkdownV2 转义："!" 是保留字符，不转义整条
+        # 祝福语会被 Telegram 拒收（400 Bad Request），群里一条都收不到。
+        assert c.args[1] == "节日快乐\\!"
     assert result["sent"] == 2
     assert result["failed"] == 0
     assert result["total"] == 2
