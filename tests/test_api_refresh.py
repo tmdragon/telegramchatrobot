@@ -67,10 +67,14 @@ async def test_api_refresh_partial_failure_keeps_cache(client_with_refresher):
 
 @pytest.mark.asyncio
 async def test_api_refresh_broadcasts_changes_when_broadcast_svc_present(client_with_refresher):
-    """手动 refresh：检测到状态变化 → 通过 broadcast_svc 立即播报。"""
+    """手动 refresh：把待播队列里的状态变化播出去。
+
+    播报走 refresher 的待播队列（broadcast_pending_changes），不是直接遍历
+    本次 refresh 的 changes —— refresh 可能只是消费掉上一轮遗留的变化。
+    """
     client, refresher = client_with_refresher
     broadcast_svc = MagicMock()
-    broadcast_svc.broadcast_project = AsyncMock()
+    broadcast_svc.broadcast_pending_changes = AsyncMock(return_value={"sent": 1, "failed": 0})
     client.app.state.broadcast_svc = broadcast_svc
 
     changed = Project(project_id="PRJ-001", project_name="项目一",
@@ -82,10 +86,11 @@ async def test_api_refresh_broadcasts_changes_when_broadcast_svc_present(client_
         "changes": [changed],
         "is_first_refresh": False,
     })
+    refresher.pending_changes.add(changed)
 
     r = client.post("/api/refresh", json={})
     assert r.status_code == 200
-    broadcast_svc.broadcast_project.assert_awaited_once_with(changed)
+    broadcast_svc.broadcast_pending_changes.assert_awaited_once_with(refresher)
     body = r.json()
     assert body["broadcast_count"] == 1
 
@@ -95,7 +100,7 @@ async def test_api_refresh_no_changes_no_broadcast(client_with_refresher):
     """手动 refresh 无变化 → 不播报。"""
     client, refresher = client_with_refresher
     broadcast_svc = MagicMock()
-    broadcast_svc.broadcast_project = AsyncMock()
+    broadcast_svc.broadcast_pending_changes = AsyncMock(return_value={"sent": 0, "failed": 0})
     client.app.state.broadcast_svc = broadcast_svc
 
     refresher.refresh_now = AsyncMock(return_value={
@@ -108,7 +113,8 @@ async def test_api_refresh_no_changes_no_broadcast(client_with_refresher):
 
     r = client.post("/api/refresh", json={})
     assert r.status_code == 200
-    broadcast_svc.broadcast_project.assert_not_awaited()
+    # 队列是空的 → 一条都不播
+    assert refresher.pending_changes.peek() == []
     assert r.json()["broadcast_count"] == 0
 
 

@@ -496,17 +496,14 @@ async def post_refresh(request: Request, body: Optional[RefreshBody] = None):
     )
 
     # 手动刷新也算事件驱动：检测到状态变化 → 立即播报该变化的项目
-    # 与 _refresh_and_broadcast_wrapper 行为对齐（auto refresh 也会播）
-    changes = result.get("changes", []) or []
+    # 与 _refresh_and_broadcast_wrapper 行为对齐（auto refresh 也会播）。
+    #
+    # 走 refresher 的待播队列而不是本次的 changes：本次 refresh 可能只是
+    # 消费掉了上一轮遗留的变化，真正的待播变化在队列里。
     broadcast_count = 0
     if broadcast_svc is not None:
-        for project in changes:
-            try:
-                await broadcast_svc.broadcast_project(project)
-                broadcast_count += 1
-            except Exception:  # noqa: BLE001
-                # 单项目失败不影响整体
-                pass
+        pending = await broadcast_svc.broadcast_pending_changes(refresher)
+        broadcast_count = pending.get("sent", 0)
 
     result["broadcast_count"] = broadcast_count
     return result
@@ -697,9 +694,18 @@ async def put_field(request: Request, project_id: str, field_id: str, body: Fiel
     broadcast_triggered = False
     if status_changed:
         broadcast_svc = getattr(app.state, "broadcast_svc", None)
+        refresher = getattr(app.state, "refresher", None)
+        if refresher is not None:
+            # 同步 refresher 的快照 + 进待播队列:
+            # - 不同步的话下一次 refresh 会把这次变化又检测一遍 → 播两遍
+            # - 进队列的话发送失败会留在队列里,下一轮重试,不会静默丢掉
+            refresher.note_status_change(p)
         if broadcast_svc is not None:
             try:
-                await broadcast_svc.broadcast_project(p)
+                if refresher is not None:
+                    await broadcast_svc.broadcast_pending_changes(refresher)
+                else:
+                    await broadcast_svc.broadcast_project(p)
                 broadcast_triggered = True
             except Exception:  # noqa: BLE001
                 log.exception("broadcast after field edit failed (project=%s)", project_id)

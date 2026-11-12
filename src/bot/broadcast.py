@@ -20,7 +20,7 @@ from __future__ import annotations
 
 import asyncio
 from datetime import datetime, timezone
-from typing import Optional
+from typing import Any, Optional
 
 from src.bot.service import BotService
 from src.bot.templates import (
@@ -155,6 +155,17 @@ class BroadcastSvc:
                     )
             else:
                 failed += 1
+                # 失败也要落库 —— 之前只有 success=1 的行，失败完全查不到，
+                # 排查"为什么没播报"时连记录都没有。
+                self.store.log_broadcast(
+                    project_id=project.project_id,
+                    chat_id=chat_id,
+                    status_code=project.status.value if project.status else "UNKNOWN",
+                    message_text=text,
+                    sent_at=sent_at,
+                    success=False,
+                    error=str(self._last_send_error),
+                )
                 if proj_mapping is not None and chat_id == proj_mapping.chat_id:
                     proj_mapping.last_error = f"❌ 无法发送: {self._last_send_error}"
                     await asyncio.to_thread(self.store.save_mapping_snapshot, proj_mapping)
@@ -173,6 +184,49 @@ class BroadcastSvc:
             )
 
         return {"sent": sent, "skipped": 0, "failed": failed}
+
+    async def broadcast_pending_changes(self, refresher: Any) -> dict:
+        """把 refresher 待播队列里的状态变化发出去。
+
+        - 发送成功的 → 出队
+        - 发送失败的 → 留在队列里，下一轮重试
+        - 没有目标群的 → 出队（没人可播，留着也没用）
+
+        所有 refresh_now() 的调用方都该走这里：refresh_now() 会消费掉状态
+        变化，任何一个调用方只播报自己关心的项目，其余项目的变化就被吃掉
+        了 —— 客户群永远收不到那次播报。
+        """
+        sent = 0
+        failed = 0
+        for project in refresher.pending_changes.take():
+            try:
+                result = await self.broadcast_project(project)
+            except Exception:  # noqa: BLE001
+                failed += 1
+                refresher.pending_changes.requeue(project)
+                continue
+            if result.get("sent", 0) > 0:
+                sent += 1
+            elif result.get("failed", 0) > 0:
+                failed += 1
+                refresher.pending_changes.requeue(project)
+            # sent==0 且 failed==0 → 没有启用映射的目标群，出队不再重试
+        return {"sent": sent, "failed": failed}
+
+    async def broadcast_project_now(
+        self, refresher: Any, project: Project,
+        *, trigger: BroadcastTrigger = BroadcastTrigger.STATUS_CHANGE,
+    ) -> dict:
+        """立刻播报某个项目，并把它从待播队列里摘掉（失败则放回，下轮重试）。
+
+        监测类任务用这个：既保证这个项目马上播出去，又不会跟
+        broadcast_pending_changes 重复播。
+        """
+        refresher.pending_changes.ack(project.project_id)
+        result = await self.broadcast_project(project, trigger=trigger)
+        if result.get("failed", 0) > 0:
+            refresher.pending_changes.requeue(project)
+        return result
 
     async def broadcast_internal_only(self, project: Project) -> dict:
         """只发到内部管理群（admin_broadcast_chats），不发给项目映射群。
@@ -359,6 +413,16 @@ class BroadcastSvc:
                     )
                 else:
                     failed += 1
+                    # 失败也落库（跟 broadcast_project 一致）
+                    self.store.log_broadcast(
+                        project_id=project.project_id,
+                        chat_id=chat_id,
+                        status_code=project.status.value,
+                        message_text=text,
+                        sent_at=sent_at,
+                        success=False,
+                        error=str(self._last_send_error),
+                    )
                     # 仅在项目自己的 mapping 上写 last_error（admin chat 无对应 mapping）
                     if proj_mapping is not None and chat_id == proj_mapping.chat_id:
                         proj_mapping.last_error = f"❌ 无法发送: {self._last_send_error}"

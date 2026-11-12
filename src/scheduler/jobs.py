@@ -126,13 +126,13 @@ async def _refresh_and_broadcast_wrapper(
     refresher: BackgroundRefresher,
     broadcast_svc: BroadcastSvc,
 ) -> None:
-    """定时 refresh sheet → 检测变化 → 立即播报每个变化的项目。"""
-    result = await refresher.refresh_now()
-    for project in result.get("changes", []):
-        try:
-            await broadcast_svc.broadcast_project(project)
-        except Exception:  # noqa: BLE001
-            pass
+    """定时 refresh sheet → 检测变化 → 立即播报每个变化的项目。
+
+    走 refresher 的待播队列：发送失败的变化会留在队列里，下一轮重试，
+    不会因为「检测到了但没发出去」就彻底丢掉。
+    """
+    await refresher.refresh_now()
+    await broadcast_svc.broadcast_pending_changes(refresher)
 
 
 async def _broadcast_job_wrapper(
@@ -207,8 +207,8 @@ async def trigger_store_check_now(
                 if refreshed.status and refreshed.status.value == "PUBLISHED":
                     refreshed.published_at = now
                 try:
-                    await broadcast_svc.broadcast_project(
-                        refreshed, trigger=BroadcastTrigger.STATUS_CHANGE,
+                    await broadcast_svc.broadcast_project_now(
+                        refresher, refreshed, trigger=BroadcastTrigger.STATUS_CHANGE,
                     )
                 except Exception:  # noqa: BLE001
                     log.exception(
@@ -217,6 +217,9 @@ async def trigger_store_check_now(
                         project_id,
                     )
                 proj = refreshed  # 后面引用 project_name/status 时也用新值
+            # 这次 refresh 顺带发现的其他项目的状态变化也播出去
+            # （它们本来会被这次 refresh 消费掉，再不播就永远丢了）
+            await broadcast_svc.broadcast_pending_changes(refresher)
             await broadcast_svc.broadcast_internal_only_with_text(
                 f"✅ 商店上架监测: {project_id} ({proj.project_name or '（未命名）'}) "
                 f"已从 {proj.status.value if proj.status else '?'} → PUBLISHED。"
@@ -358,8 +361,8 @@ async def _store_monitor_wrapper(
                     if refreshed.status and refreshed.status.value == "PUBLISHED":
                         refreshed.published_at = now
                     try:
-                        await broadcast_svc.broadcast_project(
-                            refreshed, trigger=BroadcastTrigger.STATUS_CHANGE,
+                        await broadcast_svc.broadcast_project_now(
+                            refresher, refreshed, trigger=BroadcastTrigger.STATUS_CHANGE,
                         )
                     except Exception:  # noqa: BLE001
                         log.exception(
@@ -367,6 +370,8 @@ async def _store_monitor_wrapper(
                             "(sheet was updated, manual re-broadcast may be needed)",
                             project.project_id,
                         )
+                # 这次 refresh 顺带发现的其他项目的状态变化也播出去
+                await broadcast_svc.broadcast_pending_changes(refresher)
                 await broadcast_svc.broadcast_internal_only_with_text(
                     f"✅ 商店上架监测: {project.project_id} ({project.project_name or '（未命名）'}) "
                     f"已从 SECOND_REVIEW → PUBLISHED。检测到：{result.get('title') or '?'}"
@@ -462,11 +467,13 @@ async def _online_check_one(
                 refreshed = refresher.cache.get(project.project_id)
                 if refreshed is not None:
                     try:
-                        await broadcast_svc.broadcast_project(
-                            refreshed, trigger=BroadcastTrigger.STATUS_CHANGE,
+                        await broadcast_svc.broadcast_project_now(
+                            refresher, refreshed, trigger=BroadcastTrigger.STATUS_CHANGE,
                         )
                     except Exception:  # noqa: BLE001
                         pass
+                # 这次 refresh 顺带发现的其他项目的状态变化也播出去
+                await broadcast_svc.broadcast_pending_changes(refresher)
             await broadcast_svc.broadcast_internal_only_with_text(
                 f"⚠ 在架监控确认下架: {project.project_id} "
                 f"({project.project_name or '（未命名）'}) 经过 {max_attempts} 次确认,状态变更为已下架。"

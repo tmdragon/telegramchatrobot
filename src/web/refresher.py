@@ -17,6 +17,7 @@ from src.sheets.mapping_repo import MappingRepo
 from src.sheets.repo import SheetRepo
 from src.store.db import Store
 from src.web.cache import ProjectCache
+from src.web.change_queue import ChangeQueue
 
 
 class BackgroundRefresher:
@@ -36,6 +37,8 @@ class BackgroundRefresher:
         # 状态变化检测：上次 refresh 后的 project 快照
         self._previous: dict[str, Project] = {}
         self._initialized = False
+        # 待播报的状态变化队列（见 web/change_queue.py 的说明）
+        self.pending_changes = ChangeQueue()
         # 商店监测：每个项目的 next_check_at（用于 UI 显示 / 决定是否到时间再查）
         self.store_check_schedule: dict[str, datetime] = {}
         self.online_check_schedule: dict[str, datetime] = {}
@@ -64,11 +67,18 @@ class BackgroundRefresher:
                 p.published_at = ts
                 n += 1
         return n
-        # Phase 3 商店监测缓存：上次检查结果（process 内）
-        self.last_check_result: dict[str, dict] = {}
 
     def set_error_count(self, n: int) -> None:
         self._error_count = n
+
+    def note_status_change(self, project: Project) -> None:
+        """外部改了项目状态（如 Web 端内联编辑）时调用。
+
+        同步 _previous（否则下次 refresh 会把这次变化又检测出来，播两遍），
+        并进待播队列（保证一定会播出去，失败会留下轮重试）。
+        """
+        self._previous[project.project_id] = project
+        self.pending_changes.add(project)
 
     def _find_project_row(self, project_id: str) -> Optional[int]:
         """查找 project_id 在第一个配置的 sheet 中的行号（1-indexed）。"""
@@ -135,6 +145,10 @@ class BackgroundRefresher:
                         # SheetRepo 重建 dict 时都会被重写为 fetched_at，不能
                         # 拿来当 diff 信号）
                         changes.append(new_p)
+            # 变化进待播队列：_previous 会被这次 refresh 消费掉，
+            # 光靠「跟上次比」找不回来，必须先存下来。
+            for p in changes:
+                self.pending_changes.add(p)
             # 提交新快照
             self._previous = new_index
             self._initialized = True
