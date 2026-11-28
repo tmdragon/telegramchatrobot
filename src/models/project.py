@@ -68,6 +68,15 @@ class Project:
         # platform 唯一真相源是 project_id(大小写敏感子串 "IOS" → ios)
         self.platform = "ios" if "IOS" in self.project_id else "gp"
 
+    def rename_to(self, new_id: str) -> None:
+        """就地改成新编号,并按新编号重算 platform。
+
+        platform 由 project_id 派生,改了编号必须一起重算,否则 iOS 项目
+        会被当成 GP 项目去做商店监测。
+        """
+        self.project_id = new_id
+        self.platform = "ios" if "IOS" in new_id else "gp"
+
 
 @dataclass
 class Mapping:

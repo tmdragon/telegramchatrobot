@@ -270,6 +270,55 @@ class SheetRepo:
                 return idx
         return None
 
+    def find_project_id_cells(
+        self,
+        spreadsheet_id: str,
+        worksheet_name: str,
+        project_id: str,
+    ) -> list[tuple[int, int]]:
+        """找出该表里所有「项目编号」列值等于 project_id 的单元格 (row, col)。
+
+        编号列位置由 HeaderDetector 按表头检测 —— 不一定在第一列。
+        同一个编号可能出现在多行（项目跨多张表），改号时要全改。
+        表里没有编号列 → 返回空列表（不是报错）。
+        """
+        sh = self.client.open_by_key(spreadsheet_id)
+        ws = sh.worksheet(worksheet_name)
+        rows = ws.get_all_values()
+        if not rows:
+            return []
+        pid_col = HeaderDetector(rows[0]).find_column(PROJECT_ID_CANDIDATES)
+        if pid_col is None:
+            return []
+        out: list[tuple[int, int]] = []
+        for row_idx, row in enumerate(rows[1:], start=2):
+            if pid_col > len(row):
+                continue
+            if (row[pid_col - 1] or "").strip() == project_id:
+                out.append((row_idx, pid_col))
+        return out
+
+    def find_reconciliation_rows(
+        self,
+        spreadsheet_id: str,
+        worksheet_name: str,
+        project_id: str,
+    ) -> list[int]:
+        """对账表里 B 列（编号列）值等于 project_id 的行号（1-indexed）。
+
+        对账表 schema 固定：B 列 = 项目编号（见 append_reconciliation）。
+        """
+        sh = self.client.open_by_key(spreadsheet_id)
+        ws = sh.worksheet(worksheet_name)
+        rows = ws.get_all_values()
+        out: list[int] = []
+        for row_idx, row in enumerate(rows[1:], start=2):
+            if len(row) < 2:
+                continue
+            if (row[1] or "").strip() == project_id:
+                out.append(row_idx)
+        return out
+
     def append_row(
         self,
         spreadsheet_id: str,

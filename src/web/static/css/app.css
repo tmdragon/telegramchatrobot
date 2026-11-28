@@ -1298,6 +1298,22 @@ a.chip:hover {
 .hash-section__body { display: flex; flex-direction: column; gap: var(--s-3); }
 .hash-section__empty { color: var(--c-text-muted); font-style: italic; padding: var(--s-2) 0; }
 .hash-section__error { color: #c62828; padding: var(--s-2) 0; }
+
+/* ===== 改编号（project detail）===== */
+.detail-header__main { display: flex; align-items: center; gap: var(--s-3); flex-wrap: wrap; }
+.detail-header__rename { font-size: 12px; padding: 3px 8px; white-space: nowrap; }
+.rename-current-id {
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: var(--c-surface-2);
+  font-family: var(--font-mono, monospace);
+}
+.rename-error {
+  margin: 0 0 var(--s-2);
+  color: #c62828;
+  font-size: 13px;
+}
+
 .hash-value { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; word-break: break-all; }
 .hash-refresh-btn { align-self: flex-start; padding: var(--s-1) var(--s-3); background: var(--c-surface-2); border: 1px solid var(--c-border-soft); border-radius: var(--r-md); cursor: pointer; }
 .hash-refresh-btn:hover { background: var(--c-surface-3, #e8eaed); }

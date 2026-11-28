@@ -80,6 +80,22 @@ class BackgroundRefresher:
         self._previous[project.project_id] = project
         self.pending_changes.add(project)
 
+    def rename_key(self, old_id: str, new_id: str) -> None:
+        """把内存态里所有以 old_id 为键的地方换成 new_id。
+
+        必须同步 _previous：不同步的话下次 refresh 会把新编号当成「新出现的
+        项目」→ 视为状态变化 → 多播报一次。
+        """
+        p = self._previous.pop(old_id, None)
+        if p is not None:
+            p.rename_to(new_id)
+            self._previous[new_id] = p
+        if old_id in self.store_check_schedule:
+            self.store_check_schedule[new_id] = self.store_check_schedule.pop(old_id)
+        if old_id in self.online_check_schedule:
+            self.online_check_schedule[new_id] = self.online_check_schedule.pop(old_id)
+        self.pending_changes.rename_key(old_id, new_id)
+
     def _find_project_row(self, project_id: str) -> Optional[int]:
         """查找 project_id 在第一个配置的 sheet 中的行号（1-indexed）。"""
         if not self.cfg.spreadsheets:

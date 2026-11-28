@@ -497,3 +497,59 @@ def test_set_group_projects_does_not_duplicate_row_when_re_adding():
     repo.set_group_projects("-1001", project_ids=["PRJ-001"])
 
     assert len(ws.get_all_values()) == 2, "不应该追加新行"
+
+
+def test_find_rows_by_project_id_returns_matching_rows():
+    """返回 A 列（项目编号）等于目标编号的行号（1-indexed，不含表头行）。"""
+    ws = _FakeWorksheet(HEADERS, [
+        ["OLD-001", "-1001", "一群", "TRUE", ""],
+        ["OTHER", "-1002", "二群", "TRUE", ""],
+        ["OLD-001", "-1003", "三群", "TRUE", ""],
+    ])
+    repo = _make_fake_repo(ws)
+
+    assert repo.find_rows_by_project_id("OLD-001") == [2, 4]
+
+
+def test_find_rows_by_project_id_only_matches_column_a():
+    """只看 A 列 —— 其它列里出现的同名字符串不该被当成编号。
+
+    ws.find() 是整表扫描（现有 upsert 用的就是它），改号必须避开这个坑。
+    """
+    ws = _FakeWorksheet(HEADERS, [
+        ["OTHER", "-1001", "OLD-001", "TRUE", ""],
+    ])
+    repo = _make_fake_repo(ws)
+
+    assert repo.find_rows_by_project_id("OLD-001") == []
+
+
+def test_rename_project_id_updates_matching_rows_only():
+    """改名只动 A 列等于旧编号的行，其余行不动。"""
+    ws = _FakeWorksheet(HEADERS, [
+        ["OLD-001", "-1001", "一群", "TRUE", ""],
+        ["OTHER", "-1002", "二群", "TRUE", ""],
+        ["OLD-001", "-1003", "三群", "TRUE", ""],
+    ])
+    repo = _make_fake_repo(ws)
+
+    changed = repo.rename_project_id("OLD-001", "NEW-001")
+
+    assert changed == [2, 4]
+    rows = ws.get_all_values()
+    assert rows[1][0] == "NEW-001"
+    assert rows[2][0] == "OTHER"
+    assert rows[3][0] == "NEW-001"
+    # 其它列不能被碰
+    assert rows[1][1] == "-1001"
+    assert rows[1][2] == "一群"
+
+
+def test_rename_project_id_returns_empty_when_not_found():
+    """找不到就什么都不改，返回空列表。"""
+    ws = _FakeWorksheet(HEADERS, [
+        ["OTHER", "-1002", "二群", "TRUE", ""],
+    ])
+    repo = _make_fake_repo(ws)
+
+    assert repo.rename_project_id("OLD-001", "NEW-001") == []

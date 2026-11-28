@@ -3,6 +3,100 @@ from src.sheets.repo import SheetRepo
 from src.config import SpreadsheetConfig
 
 
+def _make_repo_with_rows(rows):
+    """构造一个 SheetRepo，指定的工作表内容为 rows。"""
+    fake_ws = MagicMock()
+    fake_ws.title = "项目主表"
+    fake_ws.get_all_values.return_value = rows
+    fake_client = MagicMock()
+    fake_client.open_by_key.return_value.worksheet.return_value = fake_ws
+    return SheetRepo(fake_client), fake_ws
+
+
+def test_find_project_id_cells_returns_all_matching_rows():
+    """find_project_id_cells 应该返回所有编号等于目标值的单元格 (row, col)。
+
+    同一个编号可能出现在多行(项目跨多张表时),改号要全改,不能只改第一行。
+    """
+    repo, _ws = _make_repo_with_rows([
+        ["项目编号", "状态"],
+        ["OLD-001", "已下单"],
+        ["OTHER", "制作中"],
+        ["OLD-001", "已上架"],
+    ])
+
+    cells = repo.find_project_id_cells("ss1", "工作表1", "OLD-001")
+    assert cells == [(2, 1), (4, 1)]
+
+
+def test_find_project_id_cells_uses_detected_column():
+    """编号列不一定在第一列 —— 要按表头检测出来的列号找。"""
+    repo, _ws = _make_repo_with_rows([
+        ["状态", "项目编号"],
+        ["已下单", "OLD-001"],
+    ])
+
+    cells = repo.find_project_id_cells("ss1", "工作表1", "OLD-001")
+    assert cells == [(2, 2)]
+
+
+def test_find_project_id_cells_empty_when_no_pid_column():
+    """表里没有编号列 → 返回空列表(不改号,不是报错)。"""
+    repo, _ws = _make_repo_with_rows([
+        ["状态", "备注"],
+        ["已下单", "x"],
+    ])
+
+    assert repo.find_project_id_cells("ss1", "工作表1", "OLD-001") == []
+
+
+def test_find_project_id_cells_matches_exactly_not_substring():
+    """精确匹配:'OLD-001' 不应该命中 'OLD-0011' 或 'XOLD-001'。"""
+    repo, _ws = _make_repo_with_rows([
+        ["项目编号", "状态"],
+        ["OLD-0011", "已下单"],
+        ["XOLD-001", "已下单"],
+        ["OLD-001", "已下单"],
+    ])
+
+    cells = repo.find_project_id_cells("ss1", "工作表1", "OLD-001")
+    assert cells == [(4, 1)]
+
+
+def test_find_project_id_cells_skips_short_rows():
+    """行比编号列短 → 跳过,不能 IndexError。"""
+    repo, _ws = _make_repo_with_rows([
+        ["项目编号", "状态"],
+        ["OLD-001"],  # 只有一列
+    ])
+
+    cells = repo.find_project_id_cells("ss1", "工作表1", "OLD-001")
+    assert cells == [(2, 1)]
+
+
+def test_find_reconciliation_rows_scans_column_b():
+    """对账表 schema 固定:B 列 = 项目编号。返回命中的行号(1-indexed)。"""
+    repo, _ws = _make_repo_with_rows([
+        ["", "编号", "", "金额"],
+        ["", "OLD-001", "", "100"],
+        ["", "OLD-002", "", "200"],
+        ["", "OLD-001", "", "300"],
+    ])
+
+    rows = repo.find_reconciliation_rows("recon-ss", "财务统计", "OLD-001")
+    assert rows == [2, 4]
+
+
+def test_find_reconciliation_rows_ignores_other_columns():
+    """只有 B 列算编号 —— D 列里出现同样的字符串不该被当成编号。"""
+    repo, _ws = _make_repo_with_rows([
+        ["", "编号", "", "金额"],
+        ["OLD-001", "", "", "OLD-001"],
+    ])
+
+    assert repo.find_reconciliation_rows("recon-ss", "财务统计", "OLD-001") == []
+
+
 def test_update_cell_uses_open_by_key_not_open():
     """update_cell 必须用 client.open_by_key() 而不是 client.open()。
 

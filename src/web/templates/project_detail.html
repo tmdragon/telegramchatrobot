@@ -5,11 +5,15 @@
 {% block content %}
 <main class="page page--detail" data-project-id="{{ project.project_id }}">
   <header class="detail-header">
-    <h1 class="detail-header__title">{{ project.project_id }} {{ project.project_name or "" }}
-      <span class="platform-chip platform-chip--{{ project.platform }}">
-        {% if project.platform == "ios" %}📱 iOS{% else %}🤖 GP{% endif %}
-      </span>
-    </h1>
+    <div class="detail-header__main">
+      <h1 class="detail-header__title">{{ project.project_id }} {{ project.project_name or "" }}
+        <span class="platform-chip platform-chip--{{ project.platform }}">
+          {% if project.platform == "ios" %}📱 iOS{% else %}🤖 GP{% endif %}
+        </span>
+      </h1>
+      {# 编号在 sheet 里是锁死字段（LOCKED_RECOGNIZED_AS），改号要走专门的级联流程 #}
+      <button type="button" id="rename-open-btn" class="btn btn--ghost detail-header__rename">✏️ 改编号</button>
+    </div>
     <div class="detail-header__status">
       当前状态:
       {% with code=project.status, raw=project.status.value if project.status else None %}
@@ -74,6 +78,29 @@
       <button class="hash-refresh-btn" data-project-id="{{ project.project_id }}">🔄 刷新</button>
     </div>
   </section>
+
+  {# 改编号 modal #}
+  <div id="rename-modal" class="modal" hidden aria-hidden="true">
+    <div class="modal__backdrop" data-modal-close></div>
+    <div class="modal__panel" role="dialog" aria-labelledby="rename-title">
+      <h2 id="rename-title" class="modal__title">✏️ 改项目编号</h2>
+      <p class="modal__body">
+        当前编号：<code class="rename-current-id">{{ project.project_id }}</code><br />
+        改号会同步修改项目表、对账表、群映射表里的编号。
+      </p>
+      <div class="form-row">
+        <label class="form-row__label" for="rename-new-id">新编号</label>
+        <input type="text" id="rename-new-id" autocomplete="off" spellcheck="false" placeholder="例如 K1-425" />
+      </div>
+      <p class="rename-error" id="rename-error" hidden></p>
+      <div class="modal__actions">
+        <button type="button" data-modal-close class="btn btn--ghost">取消</button>
+        <button type="button" id="rename-submit" class="btn btn--primary">改号</button>
+      </div>
+    </div>
+  </div>
+
+  {% include "partials/_confirm_dialog.html" %}
 </main>
 
 <script>

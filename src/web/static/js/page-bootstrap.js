@@ -18,7 +18,11 @@ const PAGE_MODULES = {
     const np = await import("./new-project.js");
     np.init();
   }),
-  detail: () => import("./inline-edit.js"),
+  detail: () => import("./inline-edit.js").then(async (m) => {
+    m.init();
+    // 改编号模块：返回它，外层 dispatcher 会调它的 init()
+    return import("./rename-project.js");
+  }),
   groups: () => import("./groups.js"),
   mappings: () => import("./mappings-crud.js"),
   online: () => import("./online.js"),

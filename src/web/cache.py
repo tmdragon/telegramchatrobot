@@ -80,6 +80,19 @@ class ProjectCache:
     def empty(self) -> bool:
         return len(self._projects) == 0
 
+    def rename_key(self, old_id: str, new_id: str) -> bool:
+        """把项目从 old_id 挪到 new_id（就地改编号 + platform）。
+
+        编号是 cache 的 key,不同步的话改完号这个项目就从 cache 里消失了。
+        返回是否真的挪动了（old_id 不存在时返回 False）。
+        """
+        p = self._projects.pop(old_id, None)
+        if p is None:
+            return False
+        p.rename_to(new_id)
+        self._projects[new_id] = p
+        return True
+
     def update_field_value(
         self,
         project_id: str,

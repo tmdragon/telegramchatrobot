@@ -16,6 +16,7 @@ from src.models.project import Mapping as MappingModel
 from src.models.status import normalize as normalize_status
 from src.sheets.repo import WriteVerificationError
 from src.web.cache import LOCKED_RECOGNIZED_AS
+from src.web.rename import RenameConflict, RenameError, rename_project
 
 log = logging.getLogger(__name__)
 
@@ -30,6 +31,10 @@ class RefreshBody(BaseModel):
 
 class FieldEditBody(BaseModel):
     new_value: str
+
+
+class RenameProjectBody(BaseModel):
+    new_project_id: str
 
 
 class NewMappingBody(BaseModel):
@@ -717,6 +722,60 @@ async def put_field(request: Request, project_id: str, field_id: str, body: Fiel
         "status_changed": status_changed,
         "new_status_code": new_status_code.value if new_status_code else None,
         "broadcast_triggered": broadcast_triggered,
+    }
+
+
+@router.put("/projects/{project_id}/project-id")
+async def put_project_id(request: Request, project_id: str, body: RenameProjectBody):
+    """改项目编号：级联改项目表 + 对账表 + 映射表，并同步内存态。
+
+    编号是全系统的身份主键，所以这是一次跨表写：
+    - 写表没有事务，中途失败会把已写的格改回旧编号（回滚）
+    - SQLite 里的历史记录不迁移，影响以 warnings 返回给用户
+
+    错误：
+    - 400 输入不合法（空/含空白/超长/与旧编号相同）
+    - 404 项目不在 cache 里
+    - 409 新编号已被占用
+    - 502 写表失败（已回滚）
+    """
+    app = request.app
+    cache = app.state.cache
+    sheet_repo = app.state.sheet_repo
+    mapping_repo = app.state.mapping_repo
+    cfg = app.state.cfg
+    refresher = getattr(app.state, "refresher", None)
+
+    if cache is None or cache.empty():
+        raise HTTPException(status_code=503, detail="cache empty")
+    if cache.get(project_id) is None:
+        raise HTTPException(status_code=404, detail=f"project {project_id} not found")
+
+    try:
+        result = await asyncio.to_thread(
+            rename_project,
+            project_id,
+            body.new_project_id,
+            cfg=cfg,
+            sheet_repo=sheet_repo,
+            mapping_repo=mapping_repo,
+            cache=cache,
+            refresher=refresher,
+        )
+    except RenameConflict as e:
+        raise HTTPException(status_code=409, detail=str(e))
+    except RenameError as e:
+        raise HTTPException(status_code=e.status_code, detail=str(e))
+    except Exception as e:  # noqa: BLE001
+        log.exception("rename failed (%s -> %s)", project_id, body.new_project_id)
+        raise HTTPException(status_code=502, detail=f"rename failed: {e}")
+
+    return {
+        "ok": True,
+        "old_project_id": result.old_project_id,
+        "new_project_id": result.new_project_id,
+        "updated": result.updated,
+        "warnings": result.warnings,
     }
 
 

@@ -49,6 +49,19 @@ class ChangeQueue:
         """标记某个变化已播报成功，出队。"""
         self._items.pop(project_id, None)
 
+    def rename_key(self, old_id: str, new_id: str) -> bool:
+        """把队列里 old_id 的条目挪到 new_id（同时改 Project.project_id）。
+
+        队列的 key 就是 project_id：不同步的话会把一个已经不存在的旧编号
+        播给客户群。返回是否真的挪动了。
+        """
+        item = self._items.pop(old_id, None)
+        if item is None:
+            return False
+        item.rename_to(new_id)
+        self._items[new_id] = item
+        return True
+
     def requeue(self, project: "Project") -> None:
         """发送失败 → 放回队列，下一轮重试。"""
         self._items[project.project_id] = project

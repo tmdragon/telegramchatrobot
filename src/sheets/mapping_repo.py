@@ -67,6 +67,34 @@ class MappingRepo:
         cell = ws.find(project_id)
         return cell.row if cell is not None else None
 
+    @staticmethod
+    def _rows_by_project_id(rows: list[list[str]], project_id: str) -> list[int]:
+        """挑出 A 列（项目编号）等于 project_id 的行号（1-indexed，不含表头）。
+
+        只看 A 列：ws.find() 是整表扫描，别的列里出现同样的字符串会误命中。
+        """
+        out: list[int] = []
+        for idx, row in enumerate(rows[1:], start=2):
+            if row and (row[0] or "").strip() == project_id:
+                out.append(idx)
+        return out
+
+    def find_rows_by_project_id(self, project_id: str) -> list[int]:
+        """A 列等于 project_id 的行号（1-indexed，不含表头行）。"""
+        ws = self._ws()
+        return self._rows_by_project_id(ws.get_all_values(), project_id)
+
+    def rename_project_id(self, old_id: str, new_id: str) -> list[int]:
+        """把 A 列等于 old_id 的行改成 new_id，返回改动的行号。
+
+        群↔项目的关联就是这张表的行，改了 A 列群管理页自动跟着走。
+        """
+        ws = self._ws()
+        rows = self._rows_by_project_id(ws.get_all_values(), old_id)
+        for row_idx in rows:
+            ws.update_cell(row_idx, 1, new_id)
+        return rows
+
     def upsert(self, mapping: Mapping) -> None:
         ws = self._ws()
         row_idx = self._find_row(ws, mapping.project_id)
