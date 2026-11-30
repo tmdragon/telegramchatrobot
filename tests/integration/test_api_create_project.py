@@ -827,3 +827,70 @@ def test_store_payment_info_get_missing_returns_none(tmp_path):
     store = Store(db_path=tmp_path / "test.db")
     store.init_schema()
     assert store.get_payment_info("-9999") is None
+
+
+def _api_error(code: int):
+    """构造一个 gspread APIError。"""
+    from gspread.exceptions import APIError
+
+    resp = MagicMock()
+    resp.json.return_value = {"error": {"code": code, "message": "Quota exceeded"}}
+    resp.text = "Quota exceeded"
+    return APIError(resp)
+
+
+def test_group_update_429_returns_quota_message():
+    """写配额用尽(429)时,返回人能看懂的原因。
+
+    原来统一包成 502 "sheet write failed: APIError: [429] ..." —— 用户看不出
+    是配额问题,只会以为系统坏了。
+    """
+    cfg = MagicMock()
+    cfg.ui_bind = "127.0.0.1"
+    cfg.ui_port = 8765
+    cfg.spreadsheets = []
+    mapping_repo = MagicMock()
+    mapping_repo.update_group.side_effect = _api_error(429)
+    app = create_app(cfg, MagicMock(), MagicMock(), mapping_repo, bot_service=None)
+    client = TestClient(app)
+
+    r = client.put("/api/groups/manage/-1001", json={"note": "一群", "enabled": True})
+
+    assert r.status_code == 429
+    detail = r.json()["detail"]
+    assert "配额" in detail
+    assert "429" not in detail or "配额" in detail
+
+
+def test_group_projects_429_returns_quota_message():
+    """关联项目保存撞配额时同样要给可读提示。"""
+    cfg = MagicMock()
+    cfg.ui_bind = "127.0.0.1"
+    cfg.ui_port = 8765
+    cfg.spreadsheets = []
+    mapping_repo = MagicMock()
+    mapping_repo.set_group_projects.side_effect = _api_error(429)
+    app = create_app(cfg, MagicMock(), MagicMock(), mapping_repo, bot_service=None)
+    client = TestClient(app)
+
+    r = client.put("/api/groups/manage/-1001/projects", json={"project_ids": ["A"]})
+
+    assert r.status_code == 429
+    assert "配额" in r.json()["detail"]
+
+
+def test_group_update_other_error_stays_502():
+    """非 429 的写错误仍然是 502 + 原始信息(便于排查)。"""
+    cfg = MagicMock()
+    cfg.ui_bind = "127.0.0.1"
+    cfg.ui_port = 8765
+    cfg.spreadsheets = []
+    mapping_repo = MagicMock()
+    mapping_repo.update_group.side_effect = _api_error(403)
+    app = create_app(cfg, MagicMock(), MagicMock(), mapping_repo, bot_service=None)
+    client = TestClient(app)
+
+    r = client.put("/api/groups/manage/-1001", json={"note": "一群", "enabled": True})
+
+    assert r.status_code == 502
+    assert "sheet write failed" in r.json()["detail"]

@@ -779,6 +779,21 @@ async def put_project_id(request: Request, project_id: str, body: RenameProjectB
     }
 
 
+def _sheet_write_error(e: Exception) -> HTTPException:
+    """把 Sheets 写异常翻译成用户看得懂的 HTTP 错误。
+
+    429 = 写配额用尽（Google Sheets 每分钟 60 次写请求）。原来统一包成
+    502 "sheet write failed: APIError: [429] ..." —— 用户看不出是配额问题，
+    只以为系统坏了。
+    """
+    if getattr(e, "code", None) == 429:
+        return HTTPException(
+            status_code=429,
+            detail="Google Sheets 写配额用尽（每分钟 60 次写请求）,请 1 分钟后再试",
+        )
+    return HTTPException(status_code=502, detail=f"sheet write failed: {e}")
+
+
 @router.get("/mappings")
 async def get_mappings(request: Request):
     """返回所有映射。同步 IO 走 asyncio.to_thread。"""
@@ -1160,7 +1175,7 @@ async def post_groups_manage(request: Request, body: NewGroupBody):
         raise
     except Exception as e:  # noqa: BLE001
         log.exception("create_group failed (chat_id=%s)", chat_id)
-        raise HTTPException(status_code=502, detail=f"sheet write failed: {e}")
+        raise _sheet_write_error(e)
     return {"chat_id": chat_id, "project_id": project_id, "note": body.note.strip(), "enabled": body.enabled}
 
 
@@ -1180,7 +1195,7 @@ async def put_groups_manage(request: Request, chat_id: str, body: UpdateGroupBod
         )
     except Exception as e:  # noqa: BLE001
         log.exception("update_group failed (chat_id=%s)", chat_id)
-        raise HTTPException(status_code=502, detail=f"sheet write failed: {e}")
+        raise _sheet_write_error(e)
     return {"chat_id": chat_id, "note": body.note.strip(), "enabled": body.enabled}
 
 
@@ -1195,7 +1210,7 @@ async def delete_groups_manage(request: Request, chat_id: str):
         await asyncio.to_thread(mapping_repo.disable_group, chat_id)
     except Exception as e:  # noqa: BLE001
         log.exception("disable_group failed (chat_id=%s)", chat_id)
-        raise HTTPException(status_code=502, detail=f"sheet write failed: {e}")
+        raise _sheet_write_error(e)
     return {"chat_id": chat_id, "deleted": True}
 
 
@@ -1217,7 +1232,7 @@ async def put_groups_manage_projects(request: Request, chat_id: str, body: Updat
         )
     except Exception as e:  # noqa: BLE001
         log.exception("set_group_projects failed (chat_id=%s)", chat_id)
-        raise HTTPException(status_code=502, detail=f"sheet write failed: {e}")
+        raise _sheet_write_error(e)
     return {"chat_id": chat_id, "project_ids": body.project_ids}
 
 

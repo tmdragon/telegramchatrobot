@@ -20,15 +20,21 @@ class _FakeWorksheet:
     - get_all_values():当前表内容
     - update_cell(row, col, value):1-indexed 写入,落到内存表(便于断言最终状态)
     - append_row(row):追加到末尾
+    - append_rows(rows):一次追加多行(1 次写请求)
+    - batch_update(data):一次 values.batchUpdate,写多个 range(1 次写请求)
 
-    之前的测试用 MagicMock 把 find() 固定成"总能找对行",恰好掩盖了
-    "整表首个匹配"定位到别的行的坑。
+    `write_requests` 统计**写请求次数**(每次 API 调用算 1)——
+    Sheets 的配额是每分钟 60 次写请求,这是本组测试要盯住的指标。
     """
 
     def __init__(self, headers, rows):
         self.title = "项目群映射"
         self._rows = [list(headers)] + [list(r) for r in rows]
         self.deleted_rows: list[int] = []  # 记录删行的顺序/行号
+        self.write_requests = 0             # 写请求次数
+        self.id = 0                        # worksheet 数字 id(删行 batchUpdate 要用)
+        self.spreadsheet_id = "fake-ss-id"
+        self.client = _FakeClient(ws=self)
 
     def get_all_values(self):
         return [list(r) for r in self._rows]
@@ -46,6 +52,7 @@ class _FakeWorksheet:
         return None
 
     def update_cell(self, row, col, value):
+        self.write_requests += 1
         while len(self._rows) < row:
             self._rows.append([])
         target = self._rows[row - 1]
@@ -55,13 +62,65 @@ class _FakeWorksheet:
 
     def delete_rows(self, start_index, end_index=None):
         """删行(1-indexed,含首尾)。和 gspread 一样:删完下面的行会往上顶。"""
+        self.write_requests += 1
         self.deleted_rows.append(start_index)
         if end_index is None:
             end_index = start_index
         del self._rows[start_index - 1:end_index]
 
     def append_row(self, row_data, **kwargs):
+        self.write_requests += 1
         self._rows.append(list(row_data))
+
+    def append_rows(self, rows, **kwargs):
+        """一次追加多行 = 1 次写请求。"""
+        self.write_requests += 1
+        for r in rows:
+            self._rows.append(list(r))
+
+    def batch_update(self, data, **kwargs):
+        """一次 values.batchUpdate = 1 次写请求。
+
+        data: [{"range": "C5", "values": [["新值"]]}, ...]
+        """
+        self.write_requests += 1
+        for item in data:
+            rng = item["range"]
+            col = 0
+            for ch in "".join(c for c in rng if c.isalpha()):
+                col = col * 26 + (ord(ch) - ord("A") + 1)
+            row = int("".join(c for c in rng if c.isdigit()))
+            while len(self._rows) < row:
+                self._rows.append([])
+            target = self._rows[row - 1]
+            while len(target) < col:
+                target.append("")
+            for i, value in enumerate(item["values"][0]):
+                target[col - 1 + i] = value
+
+
+class _FakeClient:
+    """假的 gspread HTTPClient —— worksheet.client.batch_update 走这里。
+
+    真实 gspread 里 ws.client 是 HTTPClient,删行时调
+    `client.batch_update(spreadsheet_id, {"requests": [...]})`。
+    """
+
+    def __init__(self, ws):
+        self._ws = ws
+
+    def batch_update(self, spreadsheet_id, body):
+        self._ws.write_requests += 1
+        for req in body.get("requests", []):
+            dim = req.get("deleteDimension")
+            if not dim:
+                continue
+            rng = dim["range"]
+            start = rng["startIndex"]   # 0-based
+            end = rng["endIndex"]       # 0-based,开区间
+            # 记录成 1-indexed 的行号,和 delete_rows 的记录方式一致
+            self._ws.deleted_rows.extend(range(start + 1, end + 1))
+            del self._ws._rows[start:end]
 
 
 def _make_fake_repo(ws):
@@ -116,21 +175,18 @@ def test_upsert_inserts_new_row():
 
 
 def test_upsert_updates_existing_row():
-    headers = ["项目编号", "群 chat_id", "备注", "是否启用", "上次播报时间"]
-    fake_ws = _make_ws(headers, [["PRJ-001", "-100", "old", "TRUE", ""]])
-    fake_ws.find.return_value = MagicMock(row=2)
-    fake_client = MagicMock()
-    fake_client.open.return_value.worksheet.return_value = fake_ws
+    """更新已有 mapping 时,备注等列都要被更新。"""
+    ws = _FakeWorksheet(HEADERS, [
+        ["PRJ-001", "-100", "old", "TRUE", ""],
+    ])
+    repo = _make_fake_repo(ws)
 
-    repo = MappingRepo(fake_client)
     m = Mapping(project_id="PRJ-001", chat_id="-100", note="new note", enabled=False)
     repo.upsert(m)
 
-    fake_ws.update_cell.assert_called()
-    # 验证备注列（index 3，1-indexed）被更新
-    calls = [c for c in fake_ws.update_cell.call_args_list if c[0][2] == "new note"]
-    assert len(calls) >= 1
-    fake_ws.update_cell.assert_any_call(2, 3, "new note")
+    rows = ws.get_all_values()
+    assert rows[1][2] == "new note"
+    assert rows[1][3] == "FALSE"
 
 
 def test_delete_soft_deletes():
@@ -180,57 +236,36 @@ def test_load_all_grouped_aggregates_by_chat_id():
 
 def test_update_group_updates_all_mappings_with_chat_id():
     """update_group 应该把所有该 chat_id 的 mapping 的 note/enabled 都更新。"""
-    headers = ["项目编号", "群 chat_id", "备注", "是否启用", "上次播报时间"]
-    rows = [
+    ws = _FakeWorksheet(HEADERS, [
         ["PRJ-001", "-1001", "old", "TRUE", ""],
         ["PRJ-002", "-1001", "old", "TRUE", ""],
         ["PRJ-003", "-1002", "keep", "TRUE", ""],  # 不同 chat_id,不该被影响
-    ]
-    fake_ws = _make_ws(headers, rows)
-    # find() 按值查;按测试 stub 总是返回 row 2,这里用更精确的 mock
-    def _find(value):
-        # 找 PRJ-001 → row 2;PRJ-002 → row 3;PRJ-003 → row 4
-        m = {"PRJ-001": 2, "PRJ-002": 3, "PRJ-003": 4}
-        return MagicMock(row=m.get(value))
-    fake_ws.find.side_effect = _find
-    fake_client = MagicMock()
-    fake_client.open.return_value.worksheet.return_value = fake_ws
+    ])
+    repo = _make_fake_repo(ws)
 
-    repo = MappingRepo(fake_client)
     repo.update_group("-1001", note="new", enabled=False)
 
-    # PRJ-001 和 PRJ-002 应该被更新;PRJ-003 不动
-    update_calls = [(c.args[0], c.args[1], c.args[2]) for c in fake_ws.update_cell.call_args_list]
-    # 注列(3)和 启用列(4)
-    assert (2, 3, "new") in update_calls  # PRJ-001 note
-    assert (2, 4, "FALSE") in update_calls  # PRJ-001 enabled
-    assert (3, 3, "new") in update_calls  # PRJ-002 note
-    assert (3, 4, "FALSE") in update_calls  # PRJ-002 enabled
-    # PRJ-003 不应被调用
-    prj003_calls = [c for c in update_calls if c[0] == 4]
-    assert prj003_calls == []
+    rows = ws.get_all_values()
+    # PRJ-001 和 PRJ-002 应该被更新
+    assert rows[1][2] == "new" and rows[1][3] == "FALSE"
+    assert rows[2][2] == "new" and rows[2][3] == "FALSE"
+    # PRJ-003 不该被影响
+    assert rows[3][2] == "keep" and rows[3][3] == "TRUE"
 
 
 def test_disable_group_soft_deletes_all_mappings_with_chat_id():
     """disable_group 把所有该 chat_id 的 mapping 的 enabled 设为 FALSE。"""
-    headers = ["项目编号", "群 chat_id", "备注", "是否启用", "上次播报时间"]
-    rows = [
+    ws = _FakeWorksheet(HEADERS, [
         ["PRJ-001", "-1001", "", "TRUE", ""],
         ["PRJ-002", "-1001", "", "TRUE", ""],
-    ]
-    fake_ws = _make_ws(headers, rows)
-    def _find(value):
-        return MagicMock(row={"PRJ-001": 2, "PRJ-002": 3}.get(value))
-    fake_ws.find.side_effect = _find
-    fake_client = MagicMock()
-    fake_client.open.return_value.worksheet.return_value = fake_ws
+    ])
+    repo = _make_fake_repo(ws)
 
-    repo = MappingRepo(fake_client)
     repo.disable_group("-1001")
 
-    update_calls = [(c.args[0], c.args[1], c.args[2]) for c in fake_ws.update_cell.call_args_list]
-    assert (2, 4, "FALSE") in update_calls
-    assert (3, 4, "FALSE") in update_calls
+    rows = ws.get_all_values()
+    assert rows[1][3] == "FALSE"
+    assert rows[2][3] == "FALSE"
 
 
 def test_create_group_inserts_first_mapping():
@@ -328,12 +363,11 @@ def test_load_all_grouped_includes_groups_with_no_projects():
 
 
 def test_set_group_projects_adds_and_removes():
-    """set_group_projects 应该把该 chat_id 下 enabled 的 mappings 同步成给定集合。
-    - desired - current:新项目,要创建(或重新启用已停用的)
-    - current - desired:多余项目,停用(enabled=false)
+    """set_group_projects 应该把该 chat_id 下的 mappings 同步成给定集合。
+    - desired - current:新项目,要追加
+    - current - desired:多余项目,删掉那一行
     """
-    headers = ["项目编号", "群 chat_id", "备注", "是否启用", "上次播报时间"]
-    rows = [
+    ws = _FakeWorksheet(HEADERS, [
         # 当前 enabled:PRJ-001, PRJ-002
         ["PRJ-001", "-1001", "ok", "TRUE",  ""],
         ["PRJ-002", "-1001", "ok", "TRUE",  ""],
@@ -341,25 +375,23 @@ def test_set_group_projects_adds_and_removes():
         ["PRJ-X",   "-1001", "ok", "FALSE", ""],
         # 不属于本群的不动
         ["PRJ-003", "-1002", "other", "TRUE", ""],
-    ]
-    fake_ws = _make_ws(headers, rows)
-    def _find(value):
-        rows_idx = {"PRJ-001": 2, "PRJ-002": 3, "PRJ-X": 4, "PRJ-003": 5}
-        return MagicMock(row=rows_idx.get(value))
-    fake_ws.find.side_effect = _find
-    fake_client = MagicMock()
-    fake_client.open.return_value.worksheet.return_value = fake_ws
+    ])
+    repo = _make_fake_repo(ws)
 
-    repo = MappingRepo(fake_client)
-    # desired = PRJ-001, PRJ-002, PRJ-003(新增 PRJ-003;PRJ-X 保持 disabled;PRJ-001/002 不动)
+    # desired = PRJ-001, PRJ-002, PRJ-003(新增 PRJ-003;PRJ-X 移除;PRJ-001/002 不动)
     repo.set_group_projects("-1001", project_ids=["PRJ-001", "PRJ-002", "PRJ-003"])
 
-    # PRJ-X 行应该被写 FALSE(已经 FALSE,可能再写一次;无害)
-    # PRJ-003 应该被追加(append_row 调一次)
-    fake_ws.append_row.assert_called_once()
-    args = fake_ws.append_row.call_args[0][0]
-    assert args[0] == "PRJ-003"
-    assert args[1] == "-1001"
+    rows = ws.get_all_values()
+    # PRJ-X 不在 desired 里 → 那一行被删掉
+    assert "PRJ-X" not in [r[0] for r in rows[1:]]
+    # PRJ-003 原本属于 -1002,现在也要关联 -1001 → 表里两行都在
+    assert [r[0] for r in rows[1:]] == ["PRJ-001", "PRJ-002", "PRJ-003", "PRJ-003"]
+    # 别的群那行不动
+    assert rows[3][1] == "-1002"
+    # 新追加的那行:chat_id / 备注 / 启用跟群一致
+    assert rows[4][1] == "-1001"
+    assert rows[4][2] == "ok"
+    assert rows[4][3] == "TRUE"
 
 
 # ---------- 移除项目 = 真正删掉映射行 ----------
@@ -553,3 +585,121 @@ def test_rename_project_id_returns_empty_when_not_found():
     repo = _make_fake_repo(ws)
 
     assert repo.rename_project_id("OLD-001", "NEW-001") == []
+
+
+# ---------- 写请求数量(Sheets 配额:每分钟 60 次写请求)----------
+
+def test_update_group_writes_nothing_when_nothing_changed():
+    """note/enabled 都没变时,一次写请求都不该发。
+
+    一个群关联几十个项目时,逐行无条件写会瞬间打爆配额:
+    60 个关联项目 = 120 次写请求 > 60 次/分钟 → 429。
+    """
+    ws = _FakeWorksheet(HEADERS, [
+        ["PRJ-001", "-1001", "一群", "TRUE", ""],
+        ["PRJ-002", "-1001", "一群", "TRUE", ""],
+    ])
+    repo = _make_fake_repo(ws)
+
+    repo.update_group("-1001", note="一群", enabled=True)
+
+    assert ws.write_requests == 0, "没变化就不该发写请求"
+
+
+def test_update_group_batches_changes_into_single_request():
+    """只写变化的格子,且所有改动合并成一次写请求。"""
+    ws = _FakeWorksheet(HEADERS, [
+        ["PRJ-001", "-1001", "一群", "TRUE", ""],
+        ["PRJ-002", "-1001", "旧备注", "FALSE", ""],
+        ["PRJ-003", "-1002", "别的群", "TRUE", ""],
+    ])
+    repo = _make_fake_repo(ws)
+
+    repo.update_group("-1001", note="一群", enabled=True)
+
+    assert ws.write_requests == 1, "所有改动应该一次写完"
+    rows = ws.get_all_values()
+    assert rows[1][2] == "一群", "没变的行不该被改"
+    assert rows[2][2] == "一群", "变了备注的行要被改"
+    assert rows[2][3] == "TRUE", "变了启用的行要被改"
+    assert rows[3][2] == "别的群", "别的群不该被动"
+    assert rows[3][3] == "TRUE"
+
+
+def test_disable_group_writes_only_changed_rows():
+    """停用群时只写 enabled 还没是 FALSE 的行。"""
+    ws = _FakeWorksheet(HEADERS, [
+        ["PRJ-001", "-1001", "一群", "TRUE", ""],
+        ["PRJ-002", "-1001", "一群", "FALSE", ""],
+    ])
+    repo = _make_fake_repo(ws)
+
+    repo.disable_group("-1001")
+
+    assert ws.write_requests == 1, "只有一行需要改,应该一次写完"
+    rows = ws.get_all_values()
+    assert rows[1][3] == "FALSE"
+    assert rows[2][3] == "FALSE"
+
+
+def test_set_group_projects_appends_all_new_rows_in_one_request():
+    """新增多个关联项目 = 一次写请求(不是每行一次)。"""
+    ws = _FakeWorksheet(HEADERS, [
+        ["PRJ-001", "-1001", "一群", "TRUE", ""],
+    ])
+    repo = _make_fake_repo(ws)
+
+    repo.set_group_projects("-1001", project_ids=["PRJ-001", "PRJ-002", "PRJ-003"])
+
+    assert ws.write_requests == 1, "新增多行应该一次写完"
+    rows = ws.get_all_values()
+    assert [r[0] for r in rows[1:]] == ["PRJ-001", "PRJ-002", "PRJ-003"]
+    # 新行的 chat_id / 备注 / 启用要跟群一致
+    assert rows[2][1] == "-1001"
+    assert rows[2][2] == "一群"
+    assert rows[2][3] == "TRUE"
+
+
+def test_set_group_projects_deletes_stale_rows_in_one_request():
+    """删除多个过期行 = 一次写请求。"""
+    ws = _FakeWorksheet(HEADERS, [
+        ["PRJ-001", "-1001", "一群", "TRUE", ""],
+        ["PRJ-002", "-1001", "一群", "TRUE", ""],
+        ["PRJ-003", "-1001", "一群", "TRUE", ""],
+    ])
+    repo = _make_fake_repo(ws)
+
+    repo.set_group_projects("-1001", project_ids=["PRJ-002"])
+
+    assert ws.write_requests == 1, "删除多行应该一次写完"
+    rows = ws.get_all_values()
+    assert [r[0] for r in rows[1:]] == ["PRJ-002"]
+
+
+def test_upsert_insert_uses_single_write_request():
+    """新增一条 mapping = 一次写请求。"""
+    ws = _FakeWorksheet(HEADERS, [])
+    repo = _make_fake_repo(ws)
+
+    repo.upsert(Mapping(project_id="PRJ-001", chat_id="-1001", note="一群"))
+
+    assert ws.write_requests == 1, "一条 mapping 应该一次写完"
+    rows = ws.get_all_values()
+    assert rows[1] == ["PRJ-001", "-1001", "一群", "TRUE", ""]
+
+
+def test_upsert_update_uses_single_write_request():
+    """更新已有 mapping = 一次写请求(不是每列一次)。
+
+    5 列逐格写 = 5 次写请求,连续改十几个映射就会吃掉 60 次/分钟的配额。
+    """
+    ws = _FakeWorksheet(HEADERS, [
+        ["PRJ-001", "-1001", "旧备注", "TRUE", ""],
+    ])
+    repo = _make_fake_repo(ws)
+
+    repo.upsert(Mapping(project_id="PRJ-001", chat_id="-1001", note="新备注"))
+
+    assert ws.write_requests == 1, "一次写完所有列"
+    rows = ws.get_all_values()
+    assert rows[1] == ["PRJ-001", "-1001", "新备注", "TRUE", ""]

@@ -40,6 +40,7 @@ from src.sheets.parser import (
     parse_project_id,
     parse_status,
 )
+from src.sheets.sheet_writer import set_cells
 
 
 class SheetRepo:
@@ -450,9 +451,8 @@ class SheetRepo:
         ws = sh.worksheet(worksheet_name)
         all_values = ws.get_all_values()
         next_row = len(all_values) + 1
-        # B 列 = 2(项目编号),D 列 = 4(应结算金额)
-        ws.update_cell(next_row, 2, project_id)
-        ws.update_cell(next_row, 4, amount)
+        # B 列 = 2(项目编号),D 列 = 4(应结算金额);一次写完(2 次写请求也是配额)
+        set_cells(ws, [(next_row, 2, project_id), (next_row, 4, amount)])
 
     def update_cell_by_header(
         self,

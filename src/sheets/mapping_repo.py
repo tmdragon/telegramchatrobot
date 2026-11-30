@@ -11,6 +11,7 @@ from dataclasses import dataclass, field
 import gspread
 
 from src.models.project import Mapping
+from src.sheets.sheet_writer import append_rows, delete_rows, set_cells
 
 log = logging.getLogger(__name__)
 
@@ -108,8 +109,11 @@ class MappingRepo:
         if row_idx is None:
             ws.append_row(row_data)
         else:
-            for col_idx, value in enumerate(row_data, start=1):
-                ws.update_cell(row_idx, col_idx, value)
+            # 一次写完所有列 —— 逐格写 = 5 次写请求,连续改十几个映射就撞配额
+            set_cells(ws, [
+                (row_idx, col_idx, value)
+                for col_idx, value in enumerate(row_data, start=1)
+            ])
 
     def delete(self, project_id: str) -> None:
         """软删除：enabled=false。"""
@@ -184,29 +188,54 @@ class MappingRepo:
     def _append_mapping(self, chat_id: str, project_id: str, note: str, enabled: bool) -> None:
         """底层:无守卫地 append 一行 mapping(给 set_group_projects 复用)。"""
         ws = self._ws()
-        row_data = [
-            project_id,
-            chat_id,
-            note,
-            "TRUE" if enabled else "FALSE",
-            "",
-        ]
-        ws.append_row(row_data, value_input_option="USER_ENTERED")
+        ws.append_row(
+            self._mapping_row(project_id, chat_id, note, enabled),
+            value_input_option="USER_ENTERED",
+        )
 
-    def update_group(self, chat_id: str, note: str, enabled: bool) -> None:
-        """更新该 chat_id 下所有 mapping 的 note 和 enabled。"""
-        ws = self._ws()
-        rows = self._find_rows_by_chat_id(ws, chat_id)
-        for row_idx in rows:
-            ws.update_cell(row_idx, 3, note)  # 备注列
-            ws.update_cell(row_idx, 4, "TRUE" if enabled else "FALSE")  # 启用列
+    @staticmethod
+    def _mapping_row(project_id: str, chat_id: str, note: str, enabled: bool) -> list[str]:
+        """mapping 表的一行内容。"""
+        return [project_id, chat_id, note, "TRUE" if enabled else "FALSE", ""]
 
-    def disable_group(self, chat_id: str) -> None:
-        """软删除:把该 chat_id 下所有 mapping 的 enabled 设为 FALSE。"""
+    def update_group(self, chat_id: str, note: str, enabled: bool) -> int:
+        """更新该 chat_id 下所有 mapping 的 note 和 enabled。
+
+        只写**真正变了**的格子，并把所有改动合并成一次写请求 ——
+        一个群关联几十个项目时，逐行无条件写会打爆 Sheets 的
+        60 次/分钟写配额（60 个关联项目 = 120 次写请求 → 429）。
+
+        返回实际改动的格子数。
+        """
         ws = self._ws()
-        rows = self._find_rows_by_chat_id(ws, chat_id)
-        for row_idx in rows:
-            ws.update_cell(row_idx, 4, "FALSE")
+        rows = ws.get_all_values()
+        enabled_text = "TRUE" if enabled else "FALSE"
+        cells: list[tuple[int, int, str]] = []
+        for idx, row in enumerate(rows[1:], start=2):
+            if len(row) < 2 or self._norm(row[1]) != self._norm(chat_id):
+                continue
+            cur_note = row[2].strip() if len(row) > 2 else ""
+            cur_enabled = _truthy(row[3]) if len(row) > 3 else False
+            if cur_note != note:
+                cells.append((idx, 3, note))
+            if cur_enabled != enabled:
+                cells.append((idx, 4, enabled_text))
+        return set_cells(ws, cells)
+
+    def disable_group(self, chat_id: str) -> int:
+        """软删除:把该 chat_id 下所有 mapping 的 enabled 设为 FALSE。
+
+        已经是 FALSE 的行不用写 —— 返回实际改动的格子数。
+        """
+        ws = self._ws()
+        rows = ws.get_all_values()
+        cells: list[tuple[int, int, str]] = []
+        for idx, row in enumerate(rows[1:], start=2):
+            if len(row) < 2 or self._norm(row[1]) != self._norm(chat_id):
+                continue
+            if _truthy(row[3]) if len(row) > 3 else False:
+                cells.append((idx, 4, "FALSE"))
+        return set_cells(ws, cells)
 
     @staticmethod
     def _norm(s: str) -> str:
@@ -253,8 +282,7 @@ class MappingRepo:
             idx for idx, pid, _note, _en in self._group_rows(rows, chat_id)
             if pid and self._norm(pid) not in desired_norm
         ]
-        for idx in sorted(stale, reverse=True):
-            ws.delete_rows(idx)
+        delete_rows(ws, stale)
         if stale:
             log.info(
                 "groups: 删除 chat_id=%s 的映射行 %s", chat_id, stale
@@ -266,9 +294,8 @@ class MappingRepo:
         have = {self._norm(pid) for _idx, pid, _note, _en in group_rows if pid}
         group_note = next((n for _i, _p, n, _e in group_rows if n), "")
         group_enabled = any(en for _i, _p, _n, en in group_rows) if group_rows else True
-        for pid in desired:
-            if self._norm(pid) in have:
-                continue
-            self._append_mapping(
-                chat_id, project_id=pid, note=group_note, enabled=group_enabled
-            )
+        missing = [pid for pid in desired if self._norm(pid) not in have]
+        append_rows(ws, [
+            self._mapping_row(pid, chat_id, group_note, group_enabled)
+            for pid in missing
+        ])
