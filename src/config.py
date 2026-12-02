@@ -34,6 +34,9 @@ class AppConfig:
     # main.py 检测到空 token 时不构造 GpPackerClient,路由层 503。
     gp_packer_token: str = ""
     gp_packer_base_url: str = "https://gp.theluckypatti.com"
+    # 对外 KEY 查询接口(/api/v1)的全局 KEY。空 = 不注册该路由(外部访问不到)。
+    # 环境变量 CHECKGPROBOT_PUBLIC_API_KEY 优先于 secrets.yaml。
+    public_api_key: str = ""
 
     def get_spreadsheet_by_role(self, role: str) -> SpreadsheetConfig | None:
         """按 role 查 spreadsheet 配置;不存在返回 None。"""
@@ -144,5 +147,10 @@ def load_config(secrets_path: Path, sheets_path: Path) -> AppConfig:
         gp_packer_base_url=(
             _env("CHECKGPROBOT_GP_PACKER_BASE_URL")
             or secrets.get("gp_packer_base_url", "https://gp.theluckypatti.com")
+        ),
+        # 对外 API KEY:env 优先,secrets.yaml 兜底
+        public_api_key=(
+            _env("CHECKGPROBOT_PUBLIC_API_KEY")
+            or secrets.get("public_api_key", "")
         ),
     )

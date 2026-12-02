@@ -134,6 +134,60 @@ def test_fetch_all_tags_check_mode_field():
     assert cm_field.value == "代理"
 
 
+def test_fetch_all_tags_ww_base_fields():
+    """fetch_all 应该识别 WW 基础列(开关服地址/ADJUST KEY/B 入口名称/A包),
+    标记 recognized_as,并把值挂到 Project 上。"""
+    fake_ws = MagicMock()
+    fake_ws.title = "项目主表"
+    fake_ws.get_all_values.return_value = [
+        ["项目编号", "项目名称", "包名", "开关服地址", "ADJUST KEY", "B 入口名称", "A包"],
+        [
+            "WW-001", "塔防", "com.gggame.towerup",
+            "https://example.com/activate", "tk_abc123", "B-Entry-Default", "A",
+        ],
+    ]
+    fake_client = MagicMock()
+    fake_client.open_by_key.return_value.worksheet.return_value = fake_ws
+
+    repo = SheetRepo(fake_client)
+    p = repo.fetch_all([
+        SpreadsheetConfig(id="ss1", name="项目主表", role="master"),
+    ])[0]
+
+    fields = {f.recognized_as: f.value for f in p.sheets[0].fields}
+    assert fields["open_service_url"] == "https://example.com/activate"
+    assert fields["adjust_key"] == "tk_abc123"
+    assert fields["b_entry_name"] == "B-Entry-Default"
+    assert fields["a_package"] == "A"
+
+    assert p.open_service_url == "https://example.com/activate"
+    assert p.adjust_key == "tk_abc123"
+    assert p.b_entry_name == "B-Entry-Default"
+    assert p.a_package == "A"
+
+
+def test_fetch_all_ww_base_fields_default_none():
+    """表里没有 WW 基础列时,Project 上对应属性是 None(不是空串)。"""
+    fake_ws = MagicMock()
+    fake_ws.title = "项目主表"
+    fake_ws.get_all_values.return_value = [
+        ["项目编号", "项目名称"],
+        ["WW-001", "塔防"],
+    ]
+    fake_client = MagicMock()
+    fake_client.open_by_key.return_value.worksheet.return_value = fake_ws
+
+    repo = SheetRepo(fake_client)
+    p = repo.fetch_all([
+        SpreadsheetConfig(id="ss1", name="项目主表", role="master"),
+    ])[0]
+
+    assert p.open_service_url is None
+    assert p.adjust_key is None
+    assert p.b_entry_name is None
+    assert p.a_package is None
+
+
 def test_fetch_all_defaults_check_mode_to_direct():
     """'检测方式'列缺失或空时,project.check_mode 默认 'direct'。"""
     fake_ws = MagicMock()

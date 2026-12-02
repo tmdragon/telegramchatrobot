@@ -96,6 +96,7 @@ if [[ ! -f "$ETC_DIR/secrets.yaml" ]]; then
     sed -i 's|google_service_account_json: "data/credentials/gcp-sa.json"|google_service_account_json: "/etc/checkgprobot/gcp-sa.json"|' "$ETC_DIR/secrets.yaml"
     echo "📝 生成 $ETC_DIR/secrets.yaml — 请编辑 telegram_bot_token / admin_chat_id:"
     echo "   nano $ETC_DIR/secrets.yaml"
+    echo "ℹ️  要开对外查询接口(/api/v1)的话,再填 public_api_key(留空=不启用)"
 fi
 chmod 600 "$ETC_DIR/secrets.yaml"
 
@@ -127,6 +128,7 @@ if [[ ! -f "$ETC_DIR/secrets.env" ]]; then
 # 留空时 app 会 fallback 到 secrets.yaml。
 # CHECKGPROBOT_TELEGRAM_BOT_TOKEN=
 # CHECKGPROBOT_ADMIN_CHAT_ID=
+# CHECKGPROBOT_PUBLIC_API_KEY=
 # GOOGLE_APPLICATION_CREDENTIALS=/etc/checkgprobot/gcp-sa.json
 EOF
     chmod 600 "$ETC_DIR/secrets.env"

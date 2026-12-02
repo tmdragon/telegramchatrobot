@@ -94,6 +94,8 @@ python run.py --secrets config/secrets.yaml --sheets config/sheets.yaml
 
 JSON API：`/api/projects`、`/api/projects/{id}`、`/api/projects/{id}/fields/{field_id}`（PUT）、`/api/refresh`（POST）、`/api/mappings`（GET/POST/PUT/DELETE）。
 
+对外接口：`/api/v1/projects/{id}` —— 外部系统凭 KEY 查单个项目的详细信息（项目名称 / 开关服地址 / ADJUST KEY / 包名 / B 入口名称）。需在 `secrets.yaml` 配 `public_api_key`，详见 [docs/public-api.md](docs/public-api.md)。
+
 停止：`Ctrl+C` 优雅退出。
 
 **注意**：服务绑定 `127.0.0.1:8765`，外部网络访问不到（spec §10.4）。

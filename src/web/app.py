@@ -103,6 +103,10 @@ def create_app(
     app.state.broadcast_svc = None  # Phase 3 注入 BroadcastSvc
     app.state.broadcast_cfg = broadcast_cfg  # Phase 3 注入 BroadcastConfig(scheduler.yaml)
     app.state.gp_packer_client = None  # main.py 注入 GpPackerClient;None = 未配置,API 返回 503
+    # 对外 KEY 查询接口(/api/v1):只有配了 public_api_key 才注册。
+    # 没配 = 整套路由不存在(外部访问 404),避免"忘了配还对外开着"。
+    raw_key = getattr(cfg, "public_api_key", "")
+    app.state.public_api_key = raw_key.strip() if isinstance(raw_key, str) else ""
 
     # Jinja2 环境（autoescape 默认 on：.html/.xml/.htm；这里强制 on 更稳）
     templates = Jinja2Templates(directory=TEMPLATES_DIR)
@@ -121,6 +125,10 @@ def create_app(
     app.include_router(pages_routes.router)
     from src.web.routes import api as api_routes
     app.include_router(api_routes.router)
+
+    if app.state.public_api_key:
+        from src.web.routes import public_api as public_api_routes
+        app.include_router(public_api_routes.router)
 
     # 静态资源（CSS / JS）—— T7a 完成
     app.mount("/static", StaticFiles(directory="src/web/static"), name="static")

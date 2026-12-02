@@ -55,7 +55,7 @@ src/
 │   ├── cache.py         # ProjectCache (in-memory; uvicorn single-thread → no locks needed)
 │   ├── refresher.py     # BackgroundRefresher (asyncio.to_thread wrapper)
 │   ├── filters.py       # Jinja2 filters: status_badge, humanize_duration
-│   ├── routes/          # pages.py (HTML) + api.py (JSON API + edits)
+│   ├── routes/          # pages.py (HTML) + api.py (JSON API + edits) + public_api.py (对外 KEY 接口 /api/v1)
 │   ├── templates/       # Jinja2 (base, overview, project_detail, mappings, 404, partials/)
 │   └── static/          # css/app.css + js/ (api.js, auto-refresh.js, inline-edit.js, ...)
 └── bot/
@@ -75,6 +75,7 @@ src/
 - **Single-file ≤200 lines** is a project rule — split if a module grows beyond that.
 - **One commit per task** with `feat(phase<N>): <verb> <thing>` convention (visible in recent git log on `phase3-bot` branch).
 - **`bot_service=None` is a valid state** for `create_app(...)` — `/api/mappings/{id}/test-send` returns 503 "Telegram bot not configured" when unset. Don't crash on `None`.
+- **对外接口 `/api/v1`**（`src/web/routes/public_api.py`）：只有 `cfg.public_api_key` 非空时才注册路由（没配 = 外部访问 404）。KEY 三种带法：`Authorization: Bearer` / `X-API-Key` / `?key=`；比对用 `hmac.compare_digest`。只返回项目名称/开关服地址/ADJUST KEY/包名/B 入口名称，不外泄状态、群、支付。文档见 [docs/public-api.md](docs/public-api.md)。
 
 ## Tests
 

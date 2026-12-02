@@ -113,6 +113,36 @@ def test_env_var_overrides_display_timezone(yaml_paths, monkeypatch):
     assert cfg.display_timezone == "Asia/Shanghai"
 
 
+def test_public_api_key_read_from_secrets_yaml(tmp_path: Path):
+    """secrets.yaml 里配了 public_api_key → 加载到 AppConfig。"""
+    secrets = tmp_path / "secrets.yaml"
+    sheets = tmp_path / "sheets.yaml"
+    secrets.write_text(
+        "google_service_account_json: data/credentials/gcp-sa.json\n"
+        "telegram_bot_token: '123:ABC'\n"
+        "admin_chat_id: '12345'\n"
+        "public_api_key: 'yaml-public-key'\n",
+        encoding="utf-8",
+    )
+    sheets.write_text("spreadsheets: []\n", encoding="utf-8")
+    cfg = load_config(secrets, sheets)
+    assert cfg.public_api_key == "yaml-public-key"
+
+
+def test_env_var_overrides_public_api_key(yaml_paths, monkeypatch):
+    """CHECKGPROBOT_PUBLIC_API_KEY 优先于 secrets.yaml。"""
+    monkeypatch.setenv("CHECKGPROBOT_PUBLIC_API_KEY", "env-public-key")
+    cfg = load_config(*yaml_paths)
+    assert cfg.public_api_key == "env-public-key"
+
+
+def test_public_api_key_defaults_to_empty(yaml_paths, monkeypatch):
+    """没配 → 空字符串（整套 /api/v1 路由不注册）。"""
+    monkeypatch.delenv("CHECKGPROBOT_PUBLIC_API_KEY", raising=False)
+    cfg = load_config(*yaml_paths)
+    assert cfg.public_api_key == ""
+
+
 def test_missing_env_var_falls_back_to_yaml(yaml_paths, monkeypatch):
     """环境变量未设置时,使用 YAML 值."""
     for var in (

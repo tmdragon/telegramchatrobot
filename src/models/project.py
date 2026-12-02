@@ -36,6 +36,11 @@ class Project:
     project_id: str
     project_name: Optional[str] = None
     package_name: Optional[str] = None  # sheet "包名/参数" 列原文
+    # === WW 项目基础字段（对外 API /api/v1 会暴露这几项）===
+    open_service_url: Optional[str] = None  # sheet "开关服地址" 列原文（激活 URL）
+    adjust_key: Optional[str] = None        # sheet "ADJUST KEY" 列原文（广告/统计 key）
+    b_entry_name: Optional[str] = None      # sheet "B 入口名称" 列原文
+    a_package: Optional[str] = None         # sheet "A包" 列原文（包版本名）
     store_url: Optional[str] = None  # sheet "商店地址/开关服地址" 列原文（GP/App Store URL）
     launch_region: Optional[str] = None  # sheet "上架地区" 列原文（项目计划上架的国家/地区）
     launch_region_code: Optional[str] = None  # 归一化后的 ISO 3166-1 alpha-2 code（如 US/JP）

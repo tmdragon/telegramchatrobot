@@ -80,6 +80,11 @@ class SheetRepo:
             hash_col = detector.find_column(HASH_CANDIDATES)
             check_mode_col = detector.find_column(CHECK_MODE_CANDIDATES)
             proxy_country_col = detector.find_column(PROXY_COUNTRY_CANDIDATES)
+            # === WW 项目基础列（对外 API 要暴露，读路径必须认出来）===
+            open_service_url_col = detector.find_column(OPEN_SERVICE_URL_CANDIDATES)
+            adjust_key_col = detector.find_column(ADJUST_KEY_CANDIDATES)
+            b_entry_name_col = detector.find_column(B_ENTRY_NAME_CANDIDATES)
+            a_package_col = detector.find_column(A_PACKAGE_CANDIDATES)
 
             if pid_col is None:
                 continue  # 此表无项目编号列，跳过
@@ -124,6 +129,14 @@ class SheetRepo:
                         recognized = "check_mode"
                     elif proxy_country_col is not None and col_idx == proxy_country_col:
                         recognized = "proxy_country"
+                    elif open_service_url_col is not None and col_idx == open_service_url_col:
+                        recognized = "open_service_url"
+                    elif adjust_key_col is not None and col_idx == adjust_key_col:
+                        recognized = "adjust_key"
+                    elif b_entry_name_col is not None and col_idx == b_entry_name_col:
+                        recognized = "b_entry_name"
+                    elif a_package_col is not None and col_idx == a_package_col:
+                        recognized = "a_package"
                     fields.append(Field(
                         name=header,
                         value=value,
@@ -161,6 +174,15 @@ class SheetRepo:
                 check_mode = "proxy" if check_mode_raw in ("代理", "proxy", "Proxy", "PROXY") else "direct"
                 proxy_country_raw = row[proxy_country_col - 1].strip() if proxy_country_col and proxy_country_col <= len(row) else ""
                 proxy_country = proxy_country_raw or None
+                # WW 项目基础字段（对外 API 暴露的那几个）
+                open_service_url = row[open_service_url_col - 1].strip() if open_service_url_col and open_service_url_col <= len(row) else ""
+                open_service_url = open_service_url or None
+                adjust_key = row[adjust_key_col - 1].strip() if adjust_key_col and adjust_key_col <= len(row) else ""
+                adjust_key = adjust_key or None
+                b_entry_name = row[b_entry_name_col - 1].strip() if b_entry_name_col and b_entry_name_col <= len(row) else ""
+                b_entry_name = b_entry_name or None
+                a_package = row[a_package_col - 1].strip() if a_package_col and a_package_col <= len(row) else ""
+                a_package = a_package or None
 
                 if pid not in projects_by_id:
                     projects_by_id[pid] = Project(
@@ -177,6 +199,10 @@ class SheetRepo:
                         payment_changed_at=fetched_at if payment else None,
                         check_mode=check_mode,
                         proxy_country=proxy_country,
+                        open_service_url=open_service_url,
+                        adjust_key=adjust_key,
+                        b_entry_name=b_entry_name,
+                        a_package=a_package,
                         sheets=[sheet_view],
                     )
                 else:
@@ -196,6 +222,15 @@ class SheetRepo:
                         p.check_mode = check_mode
                     if proxy_country and not p.proxy_country:
                         p.proxy_country = proxy_country
+                    # WW 基础字段：先到先得，空则补（与 package_name 同规则）
+                    if open_service_url and not p.open_service_url:
+                        p.open_service_url = open_service_url
+                    if adjust_key and not p.adjust_key:
+                        p.adjust_key = adjust_key
+                    if b_entry_name and not p.b_entry_name:
+                        p.b_entry_name = b_entry_name
+                    if a_package and not p.a_package:
+                        p.a_package = a_package
                     # 支付状态首次见到时写入；后续 sheet 可更新
                     if payment is not None:
                         if p.payment_status != payment:
