@@ -63,6 +63,31 @@ async def get_public_project(request: Request, project_id: str):
         raise HTTPException(status_code=503, detail="cache not ready")
     p = cache.get(project_id)
     if p is None:
+        # 项目编号先做大小写不敏感精确匹配，再按编号子串做模糊匹配。
+        query = project_id.casefold()
+        projects = cache.list_projects()
+        exact = next(
+            (item for item in projects if item.project_id.casefold() == query),
+            None,
+        )
+        if exact is not None:
+            p = exact
+        else:
+            candidates = sorted(
+                (item for item in projects if query in item.project_id.casefold()),
+                key=lambda item: item.project_id,
+            )
+            if len(candidates) > 1:
+                raise HTTPException(
+                    status_code=409,
+                    detail={
+                        "message": "ambiguous project_id",
+                        "candidates": [item.project_id for item in candidates],
+                    },
+                )
+            if candidates:
+                p = candidates[0]
+    if p is None:
         raise HTTPException(status_code=404, detail="project not found")
     return {
         "project_id": p.project_id,

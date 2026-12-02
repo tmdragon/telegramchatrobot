@@ -107,6 +107,45 @@ def test_query_param_key_is_accepted():
 
 # ===== 业务行为 =====
 
+def test_project_lookup_is_case_insensitive():
+    """完整项目编号匹配时忽略大小写,响应保留表里的原始编号。"""
+    client, cache = _app()
+    cache.replace([_project("WW-001")])
+    r = client.get(
+        "/api/v1/projects/ww-001",
+        headers={"Authorization": f"Bearer {API_KEY}"},
+    )
+    assert r.status_code == 200
+    assert r.json()["project_id"] == "WW-001"
+
+
+def test_project_lookup_falls_back_to_unique_partial_match():
+    """无完整编号命中时,编号片段唯一命中项目。"""
+    client, cache = _app()
+    cache.replace([_project("WW-001")])
+    r = client.get(
+        "/api/v1/projects/001",
+        headers={"Authorization": f"Bearer {API_KEY}"},
+    )
+    assert r.status_code == 200
+    assert r.json()["project_id"] == "WW-001"
+
+
+def test_project_lookup_ambiguous_partial_match_returns_candidates():
+    """编号片段命中多个项目时返回 409 和候选编号,不随意选一个。"""
+    client, cache = _app()
+    cache.replace([_project("WW-001"), _project("GW-001")])
+    r = client.get(
+        "/api/v1/projects/001",
+        headers={"Authorization": f"Bearer {API_KEY}"},
+    )
+    assert r.status_code == 409
+    assert r.json()["detail"] == {
+        "message": "ambiguous project_id",
+        "candidates": ["GW-001", "WW-001"],
+    }
+
+
 def test_unknown_project_returns_404():
     client, cache = _app()
     cache.replace([_project()])

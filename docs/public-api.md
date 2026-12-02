@@ -62,7 +62,22 @@ KEY 是全局一把，由运维方发放，**没有自助申请入口**。要 KE
 | `package_name` | 包名 | `null` |
 | `b_entry_name` | B 入口名称 | `null` |
 
-**Response 404:** `{"detail": "project not found"}` —— 项目编号不存在（编号大小写敏感）。
+**Response 404:** `{"detail": "project not found"}` —— 项目编号不存在。
+
+项目编号查询不区分大小写。先尝试完整编号精确匹配；没有完整匹配时，再按编号片段进行不区分大小写的子串匹配。比如 `ww-001` 可匹配 `WW-001`，`001` 也可匹配 `WW-001`。
+
+如果片段匹配到多个项目，不会任意挑选，而是返回 **409 Conflict** 和候选编号：
+
+```json
+{
+  "detail": {
+    "message": "ambiguous project_id",
+    "candidates": ["GW-001", "WW-001"]
+  }
+}
+```
+
+这时请用候选列表中的完整项目编号重新请求。成功响应的 `project_id` 始终返回表里的原始编号写法。
 
 **Response 503:** `{"detail": "cache not ready"}` —— 服务刚启动还没拉到数据，稍后重试。
 
