@@ -992,15 +992,23 @@ a.chip:hover {
  * 分隔线 / 段落标题 / 勾选框 / 操作按钮 仍然占满整行。
  */
 .modal__panel--wide {
-  max-width: 800px;
+  width: min(800px, calc(100vw - 32px));
+  max-width: calc(100vw - 32px);
   max-height: 92vh;
+  overflow-x: hidden;
   overflow-y: auto;
   padding: var(--s-4);  /* 比默认 s-5 稍紧,省垂直空间 */
 }
 #new-project-form {
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
   gap: var(--s-2) var(--s-3);  /* 行间距 8px,列间距 12px */
+}
+#new-project-form > *,
+#new-project-form .form-section > *,
+#new-project-form .form-info-fields > *,
+#np-mapping-fields > * {
+  min-width: 0;
 }
 /* 全宽元素(跨 2 列) */
 #new-project-form .form-divider,
@@ -1013,7 +1021,7 @@ a.chip:hover {
 /* 段落内部也用 2 列 grid,让里面的 input 排成 2 列 */
 #new-project-form .form-section {
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
   gap: var(--s-2) var(--s-3);
   /* 段落视觉:浅色背景 + 圆角边框,跟 form-row 区分 */
   padding: var(--s-3);
@@ -1068,7 +1076,7 @@ a.chip:hover {
 /* info_fields / mapping_fields 也是 2 列 */
 #new-project-form .form-info-fields {
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
   gap: var(--s-2) var(--s-3);
 }
 #new-project-form .form-info-fields__loading,
@@ -1078,7 +1086,7 @@ a.chip:hover {
 }
 #np-mapping-fields {
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
   gap: var(--s-2) var(--s-3);
 }
 /* 操作按钮:sticky 在底部,内容滚动时按钮始终可见 */
