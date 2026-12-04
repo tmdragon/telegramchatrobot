@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import sys
 from pathlib import Path
 
 import uvicorn
@@ -30,6 +31,12 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--db", type=Path,
                         default=Path("data/checkgprobot.db"))
     args = parser.parse_args(argv)
+
+    # Windows 上 stdout/stderr 重定向到文件时用 GBK,打印 '•'/emoji 会
+    # UnicodeEncodeError 直接崩在启动阶段。统一切 UTF-8 输出。
+    for _stream in (sys.stdout, sys.stderr):
+        if hasattr(_stream, "reconfigure"):
+            _stream.reconfigure(encoding="utf-8", errors="replace")
 
     cfg = load_config(args.secrets, args.sheets)
     print(f"[config] {len(cfg.spreadsheets)} spreadsheets configured")
