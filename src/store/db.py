@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Optional
 
 from src.models.project import Mapping
+from src.models.review import REVIEW_TASK_STATUSES, ReviewTask, ReviewVps
 
 
 SCHEMA = """
@@ -77,6 +78,25 @@ CREATE TABLE IF NOT EXISTS gp_packer_hash (
   fetched_at          TEXT,
   last_error          TEXT
 );
+
+CREATE TABLE IF NOT EXISTS review_vps (
+  vps_id      TEXT PRIMARY KEY,
+  label       TEXT NOT NULL,
+  host        TEXT NOT NULL,
+  project_id  TEXT NOT NULL,
+  enabled     INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS review_task (
+  task_id     TEXT PRIMARY KEY,
+  project_id  TEXT NOT NULL,
+  vps_id      TEXT NOT NULL,
+  status      TEXT NOT NULL,
+  source      TEXT NOT NULL,
+  created_at  TEXT NOT NULL,
+  updated_at  TEXT NOT NULL,
+  error       TEXT
+);
 """
 
 
@@ -104,6 +124,64 @@ class Store:
         existing = {r["name"] for r in rows}
         if col not in existing:
             conn.execute(f"ALTER TABLE {table} ADD COLUMN {col} {decl}")
+
+    def save_review_vps(self, vps: ReviewVps) -> None:
+        with self._conn() as conn:
+            conn.execute(
+                """INSERT OR REPLACE INTO review_vps
+                   (vps_id, label, host, project_id, enabled) VALUES (?, ?, ?, ?, ?)""",
+                (vps.vps_id, vps.label, vps.host, vps.project_id, int(vps.enabled)),
+            )
+            conn.commit()
+
+    def list_review_vps(self, project_id: str | None = None) -> list[ReviewVps]:
+        query = "SELECT vps_id, label, host, project_id, enabled FROM review_vps"
+        params = ()
+        if project_id is not None:
+            query += " WHERE project_id = ?"
+            params = (project_id,)
+        query += " ORDER BY vps_id"
+        with self._conn() as conn:
+            rows = conn.execute(query, params).fetchall()
+        return [ReviewVps(row["vps_id"], row["label"], row["host"], row["project_id"], bool(row["enabled"])) for row in rows]
+
+    def create_review_task(self, task: ReviewTask) -> None:
+        if task.status not in REVIEW_TASK_STATUSES:
+            raise ValueError(f"invalid review task status: {task.status}")
+        with self._conn() as conn:
+            conn.execute(
+                """INSERT INTO review_task
+                   (task_id, project_id, vps_id, status, source, created_at, updated_at, error)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+                (task.task_id, task.project_id, task.vps_id, task.status, task.source,
+                 task.created_at.isoformat(), task.updated_at.isoformat(), task.error),
+            )
+            conn.commit()
+
+    @staticmethod
+    def _review_task_from_row(row: sqlite3.Row) -> ReviewTask:
+        return ReviewTask(
+            task_id=row["task_id"], project_id=row["project_id"], vps_id=row["vps_id"],
+            status=row["status"], source=row["source"],
+            created_at=datetime.fromisoformat(row["created_at"]),
+            updated_at=datetime.fromisoformat(row["updated_at"]), error=row["error"],
+        )
+
+    def get_review_task(self, task_id: str) -> ReviewTask | None:
+        with self._conn() as conn:
+            row = conn.execute("SELECT * FROM review_task WHERE task_id = ?", (task_id,)).fetchone()
+        return self._review_task_from_row(row) if row else None
+
+    def list_review_tasks(self, project_id: str | None = None) -> list[ReviewTask]:
+        query = "SELECT * FROM review_task"
+        params = ()
+        if project_id is not None:
+            query += " WHERE project_id = ?"
+            params = (project_id,)
+        query += " ORDER BY created_at, task_id"
+        with self._conn() as conn:
+            rows = conn.execute(query, params).fetchall()
+        return [self._review_task_from_row(row) for row in rows]
 
     def save_sheet_snapshot(
         self,
