@@ -99,7 +99,10 @@ def create_app(
     app.state.bot_service = bot_service
     app.state.scheduler = scheduler
     app.state.admin_chat_id = admin_chat_id
-    app.state.cache = None  # T3 注入 ProjectCache
+    from src.web.cache import ProjectCache
+    from src.web.review_workflow import ReviewWorkflow
+    app.state.cache = ProjectCache()
+    app.state.review_workflow = ReviewWorkflow(store, app.state.cache)
     app.state.broadcast_svc = None  # Phase 3 注入 BroadcastSvc
     app.state.broadcast_cfg = broadcast_cfg  # Phase 3 注入 BroadcastConfig(scheduler.yaml)
     app.state.gp_packer_client = None  # main.py 注入 GpPackerClient;None = 未配置,API 返回 503
@@ -125,6 +128,10 @@ def create_app(
     app.include_router(pages_routes.router)
     from src.web.routes import api as api_routes
     app.include_router(api_routes.router)
+    from src.web.routes import review as review_routes
+    app.include_router(review_routes.router)
+    from src.web.routes import review_pages as review_pages_routes
+    app.include_router(review_pages_routes.router)
 
     if app.state.public_api_key:
         from src.web.routes import public_api as public_api_routes

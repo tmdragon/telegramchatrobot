@@ -1,0 +1,29 @@
+{% extends "base.html" %}
+{% block title %}提审工作台 — checkGPRobot{% endblock %}
+{% block content %}
+<main class="page page--review">
+  <header><h1>提审工作台</h1><p>固定 VPS 配置与提审准备任务；任务创建后交由人工处理。</p></header>
+  <section>
+    <h2>VPS 映射</h2>
+    <form id="vps-form" action="/api/review/vps" method="post">
+      <label>项目 <select name="project_id" required>{% for project in projects %}<option value="{{ project.project_id }}">{{ project.project_id }} — {{ project.project_name or '' }}</option>{% endfor %}</select></label>
+      <label>标签 <input name="label" required maxlength="100"></label>
+      <label>主机名或 IP <input name="host" required autocomplete="off"></label>
+      <label><input name="enabled" type="checkbox" checked>启用</label>
+      <button type="submit">保存 VPS</button>
+    </form>
+    {% if vps %}<table><thead><tr><th>项目</th><th>标签</th><th>主机</th><th>状态</th></tr></thead><tbody>{% for item in vps %}<tr><td>{{ item.project_id }}</td><td>{{ item.label }}</td><td>{{ item.host }}</td><td>{{ '启用' if item.enabled else '停用' }}</td></tr>{% endfor %}</tbody></table>{% else %}<p>暂无 VPS 映射。</p>{% endif %}
+  </section>
+  <section>
+    <h2>启动提审准备任务</h2>
+    <form id="task-form" action="/api/review/tasks" method="post">
+      <label>项目 <select name="project_id" required>{% for project in projects %}<option value="{{ project.project_id }}">{{ project.project_id }} — {{ project.project_name or '' }}</option>{% endfor %}</select></label>
+      <input type="hidden" name="source" value="web">
+      <button type="submit">创建任务</button>
+    </form>
+    <p>创建只记录待人工处理任务，不会连接 VPS 或访问 Play Console。</p>
+    <h2>最近任务</h2>
+    {% if tasks %}<table><thead><tr><th>任务 ID</th><th>项目</th><th>状态</th><th>来源</th><th>创建时间</th></tr></thead><tbody>{% for task in tasks %}<tr><td>{{ task.task_id }}</td><td>{{ task.project_id }}</td><td>{{ task.status }}</td><td>{{ task.source }}</td><td>{{ task.created_at.isoformat() }}</td></tr>{% endfor %}</tbody></table>{% else %}<p>暂无任务。</p>{% endif %}
+  </section>
+</main>
+{% endblock %}
