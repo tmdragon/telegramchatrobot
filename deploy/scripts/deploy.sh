@@ -20,7 +20,15 @@ if [[ -f data/checkgprobot.db ]]; then
     echo "📦 已备份到 data/backups/db-${ts}.bak"
 fi
 
+# bash 已经把脚本内容读进缓冲区了 —— git pull 如果更新了本脚本，
+# 继续往下跑的还是旧逻辑。发现自身变了就 exec 重新跑一遍新版本。
+SELF_HASH_BEFORE=$(sha256sum "$0" | cut -d' ' -f1)
 git pull --ff-only
+SELF_HASH_AFTER=$(sha256sum "$0" | cut -d' ' -f1)
+if [[ "$SELF_HASH_BEFORE" != "$SELF_HASH_AFTER" ]]; then
+    echo "ℹ deploy.sh 本身被这次更新改了，重新执行新版本"
+    exec bash "$0" "$@"
+fi
 
 echo "=== pip install ==="
 .venv/bin/pip install -r requirements.txt
