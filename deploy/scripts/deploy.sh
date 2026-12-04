@@ -30,18 +30,32 @@ echo "=== 同步 systemd unit ==="
 cp deploy/systemd/checkgprobot.service /etc/systemd/system/checkgprobot.service
 systemctl daemon-reload
 
-echo "=== 同步 nginx 上游端口 ==="
-# 只改上游端口，保留当前模式（HTTP / HTTPS + 证书路径）不动
+echo "=== 同步 nginx 配置 ==="
 NGINX_SITE=/etc/nginx/sites-available/checkgprobot
 APP_PORT=$(grep -oP 'CHECKGPROBOT_UI_PORT=\K[0-9]+' deploy/systemd/checkgprobot.service | head -1)
 APP_PORT="${APP_PORT:-8765}"
 if [[ -f "$NGINX_SITE" ]]; then
+    cp "$NGINX_SITE" "$NGINX_SITE.bak-$(date +%Y%m%d-%H%M%S)"
+    # 上游端口跟着应用走
     sed -i -E "s|http://127\.0\.0\.1:[0-9]+|http://127.0.0.1:${APP_PORT}|g" "$NGINX_SITE"
+    # HTTP-only 站点：监听端口跟着仓库模板走（模板是 80，公网入口就是 80）。
+    # HTTPS 站点带 443，监听端口别动 —— 证书路径也在这个文件里。
+    if ! grep -qE 'listen[[:space:]]+443' "$NGINX_SITE"; then
+        NGINX_PORT=$(grep -oP '^\s*listen\s+\K[0-9]+' deploy/nginx/checkgprobot-http.conf | head -1)
+        if [[ -n "$NGINX_PORT" ]]; then
+            sed -i -E "s|^([[:space:]]*listen[[:space:]]+(\[::\]:)?)[0-9]+|\1${NGINX_PORT}|" "$NGINX_SITE"
+        fi
+    fi
     nginx -t
     systemctl reload nginx
     echo "✅ nginx 上游 → 127.0.0.1:${APP_PORT}"
 else
     echo "⚠ 没有 $NGINX_SITE，跳过 nginx 配置同步"
+fi
+
+# secrets.yaml 的 ui_port 跟着实际端口走（env 优先级更高，但保持一致免得以后踩坑）
+if [[ -f /etc/checkgprobot/secrets.yaml ]]; then
+    sed -i -E "s|^ui_port:.*|ui_port: ${APP_PORT}|" /etc/checkgprobot/secrets.yaml
 fi
 
 echo "=== 重启 checkgprobot ==="
