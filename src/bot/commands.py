@@ -300,6 +300,75 @@ async def _record_user_id(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
     # 不回消息，避免打扰
 
 
+async def review_prepare_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Create a human-driven review preparation task for an authorized project."""
+    args = context.args or []
+    if not args or not args[0].strip():
+        await _reply_plain(update, "用法: /review_prepare <project_id>")
+        return
+
+    project_id = args[0].strip()
+    chat = update.effective_chat
+    chat_id_str = str(chat.id) if chat else ""
+    privileged = _is_privileged_chat(
+        chat_id_str,
+        context.bot_data.get("admin_chat_id", 0),
+        context.bot_data.get("admin_broadcast_chats") or [],
+    )
+    if not privileged:
+        mappings = await _load_chat_mappings(context, chat_id_str)
+        if not any(m.project_id == project_id for m in mappings):
+            await _reply_plain(update, "无权操作该项目：项目不在本群启用映射中。")
+            return
+
+    workflow = context.bot_data.get("review_workflow")
+    if workflow is None:
+        await _reply_plain(update, "审核任务服务暂不可用。")
+        return
+    try:
+        task = workflow.start_task(project_id, source="telegram")
+    except Exception as exc:  # noqa: BLE001
+        from src.web.review_workflow import ReviewWorkflowError
+        if isinstance(exc, ReviewWorkflowError):
+            await _reply_plain(update, f"无法创建审核任务：{exc.detail}")
+            return
+        raise
+    await _reply_plain(update, f"审核任务已创建: {task.task_id}\n后台状态: {task.status}")
+
+
+async def review_status_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Show a task status only to privileged chats or its mapped project chat."""
+    args = context.args or []
+    if not args or not args[0].strip():
+        await _reply_plain(update, "用法: /review_status <task_id>")
+        return
+
+    workflow = context.bot_data.get("review_workflow")
+    if workflow is None:
+        await _reply_plain(update, "审核任务服务暂不可用。")
+        return
+
+    chat = update.effective_chat
+    chat_id_str = str(chat.id) if chat else ""
+    privileged = _is_privileged_chat(
+        chat_id_str,
+        context.bot_data.get("admin_chat_id", 0),
+        context.bot_data.get("admin_broadcast_chats") or [],
+    )
+    task = workflow.get_task(args[0].strip())
+    if task is None:
+        await _reply_plain(update, "未找到该审核任务。" if privileged else "无权查看该审核任务。")
+        return
+
+    if not privileged:
+        mappings = await _load_chat_mappings(context, chat_id_str)
+        if not any(m.project_id == task.project_id for m in mappings):
+            await _reply_plain(update, "无权查看该审核任务。")
+            return
+
+    await _reply_plain(update, f"审核任务: {task.task_id}\n项目: {task.project_id}\n后台状态: {task.status}")
+
+
 async def info_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """/info [项目编号或包名片段] — 返回 app store 投放所需字段(类名/SHA/隐私政策/商店地址 等)。
 
@@ -470,15 +539,17 @@ def register_handlers(
     broadcast_svc: "BroadcastSvc",
     bot_service: "BotService",
     store: Any,
+    review_workflow: Any = None,
     admin_broadcast_chats: Optional[list[str]] = None,
 ) -> None:
-    """注册 6 个命令 + 1 个 user_id 监听。"""
+    """注册命令与 user_id 监听。"""
     app.bot_data["cache"] = cache
     app.bot_data["broadcast_svc"] = broadcast_svc
     app.bot_data["bot_service"] = bot_service
     app.bot_data["store"] = store
     app.bot_data["admin_chat_id"] = admin_chat_id
     app.bot_data["admin_broadcast_chats"] = list(admin_broadcast_chats or [])
+    app.bot_data["review_workflow"] = review_workflow
     # mapping_repo 由 lifespan 单独挂（reload 用）
     # 这里不直接读 mapping_repo，避免循环 import；lifespan 在 register 前补
 
@@ -490,6 +561,8 @@ def register_handlers(
     app.add_handler(CommandHandler("reload", reload_cmd))
     app.add_handler(CommandHandler("dryrun", dryrun_cmd))
     app.add_handler(CommandHandler("info", info_cmd))
+    app.add_handler(CommandHandler("review_prepare", review_prepare_cmd))
+    app.add_handler(CommandHandler("review_status", review_status_cmd))
     # /结算 是中文命令,CommandHandler 不支持非 ASCII,改用 MessageHandler + 正则
     app.add_handler(MessageHandler(
         filters.Regex(r"^/结算(@\w+)?(\s|$)") & ~filters.COMMAND,
