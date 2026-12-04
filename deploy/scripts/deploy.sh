@@ -32,7 +32,7 @@ systemctl daemon-reload
 
 echo "=== 同步 nginx 配置 ==="
 NGINX_SITE=/etc/nginx/sites-available/checkgprobot
-APP_PORT=$(grep -oP 'CHECKGPROBOT_UI_PORT=\K[0-9]+' deploy/systemd/checkgprobot.service | head -1)
+APP_PORT=$(grep -m1 -oP 'CHECKGPROBOT_UI_PORT=\K[0-9]+' deploy/systemd/checkgprobot.service || true)
 APP_PORT="${APP_PORT:-8765}"
 if [[ -f "$NGINX_SITE" ]]; then
     cp "$NGINX_SITE" "$NGINX_SITE.bak-$(date +%Y%m%d-%H%M%S)"
@@ -41,7 +41,7 @@ if [[ -f "$NGINX_SITE" ]]; then
     # HTTP-only 站点：监听端口跟着仓库模板走（模板是 80，公网入口就是 80）。
     # HTTPS 站点带 443，监听端口别动 —— 证书路径也在这个文件里。
     if ! grep -qE 'listen[[:space:]]+443' "$NGINX_SITE"; then
-        NGINX_PORT=$(grep -oP '^\s*listen\s+\K[0-9]+' deploy/nginx/checkgprobot-http.conf | head -1)
+        NGINX_PORT=$(grep -m1 -oP '^\s*listen\s+\K[0-9]+' deploy/nginx/checkgprobot-http.conf || true)
         if [[ -n "$NGINX_PORT" ]]; then
             sed -i -E "s|^([[:space:]]*listen[[:space:]]+(\[::\]:)?)[0-9]+|\1${NGINX_PORT}|" "$NGINX_SITE"
         fi
