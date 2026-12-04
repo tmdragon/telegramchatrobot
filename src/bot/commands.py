@@ -332,7 +332,9 @@ async def review_prepare_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE)
         if isinstance(exc, ReviewWorkflowError):
             await _reply_plain(update, "无法创建审核任务，请确认项目配置后联系管理员。")
             return
-        raise
+        log.exception("review_prepare_cmd failed")
+        await _reply_plain(update, "审核任务暂时无法处理，请稍后重试并联系管理员。")
+        return
     await _reply_plain(update, f"审核任务已创建: {task.task_id}\n后台状态: {task.status}")
 
 
@@ -355,7 +357,12 @@ async def review_status_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) 
         context.bot_data.get("admin_chat_id", 0),
         context.bot_data.get("admin_broadcast_chats") or [],
     )
-    task = workflow.get_task(args[0].strip())
+    try:
+        task = workflow.get_task(args[0].strip())
+    except Exception:  # noqa: BLE001
+        log.exception("review_status_cmd failed")
+        await _reply_plain(update, "审核任务暂时无法处理，请稍后重试并联系管理员。")
+        return
     if task is None:
         await _reply_plain(update, "未找到该审核任务。" if privileged else "无权查看该审核任务。")
         return

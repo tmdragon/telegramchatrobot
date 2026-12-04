@@ -17,13 +17,59 @@ def client(tmp_path):
     cache = ProjectCache()
     cache.replace([Project(project_id="PRJ-1", project_name="Test project")])
     cfg = MagicMock()
-    cfg.spreadsheets = []
+    cfg.review_api_key = "correct-token"
     app = create_app(cfg, store, MagicMock(), MagicMock())
     app.state.cache = cache
-    return TestClient(app), store
+    return TestClient(app, headers={"X-Review-API-Key": "correct-token"}), store
 
 
-def test_saved_fixed_vps_can_start_and_list_waiting_task(client):
+def test_review_api_requires_configured_token(client):
+    http, _ = client
+    http.app.state.review_api_key = ""
+    response = http.get("/api/review/vps", headers={"X-Review-API-Key": "correct-token"})
+    assert response.status_code == 401
+
+
+def test_review_api_rejects_missing_token(client):
+    http, _ = client
+    response = http.get("/api/review/vps", headers={"X-Review-API-Key": ""})
+    assert response.status_code == 401
+
+
+def test_review_api_rejects_wrong_token(client):
+    http, _ = client
+    response = http.get("/api/review/vps", headers={"X-Review-API-Key": "wrong-token"})
+    assert response.status_code == 401
+
+
+def test_review_api_accepts_correct_token(client):
+    http, _ = client
+    response = http.get("/api/review/vps", headers={"X-Review-API-Key": "correct-token"})
+    assert response.status_code == 200
+
+
+def test_review_page_requires_configured_token(client):
+    http, _ = client
+    http.app.state.review_api_key = ""
+    response = http.get("/review")
+    assert response.status_code == 503
+def test_review_page_sets_api_key_cookie_for_browser_javascript(client):
+    http, _ = client
+    response = http.get("/review")
+    assert response.status_code == 200
+    cookie = response.headers["set-cookie"]
+    assert "review_api_key=correct-token" in cookie
+    assert "httponly" in cookie.lower()
+    assert "samesite=strict" in cookie.lower()
+
+
+def test_review_api_cookie_auth_works_for_browser_requests(client):
+    http, _ = client
+    http.cookies.set("review_api_key", "correct-token")
+    response = http.get("/api/review/vps", headers={"X-Review-API-Key": ""})
+    assert response.status_code == 200
+
+
     http, store = client
     response = http.post("/api/review/vps", json={
         "project_id": "PRJ-1", "label": "Review host", "host": "review.example.test", "enabled": True,

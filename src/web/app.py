@@ -118,6 +118,10 @@ def create_app(
     # 没配 = 整套路由不存在(外部访问 404),避免"忘了配还对外开着"。
     raw_key = getattr(cfg, "public_api_key", "")
     app.state.public_api_key = raw_key.strip() if isinstance(raw_key, str) else ""
+    app.state.review_api_key = getattr(cfg, "review_api_key", "")
+    if not isinstance(app.state.review_api_key, str):
+        app.state.review_api_key = ""
+    app.state.review_api_key = app.state.review_api_key.strip()
 
     # Jinja2 环境（autoescape 默认 on：.html/.xml/.htm；这里强制 on 更稳）
     templates = Jinja2Templates(directory=TEMPLATES_DIR)

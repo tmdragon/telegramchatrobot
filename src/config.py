@@ -37,6 +37,8 @@ class AppConfig:
     # 对外 KEY 查询接口(/api/v1)的全局 KEY。空 = 不注册该路由(外部访问不到)。
     # 环境变量 CHECKGPROBOT_PUBLIC_API_KEY 优先于 secrets.yaml。
     public_api_key: str = ""
+    # Review API key for same-origin workflow mutations/reads.
+    review_api_key: str = ""
 
     def get_spreadsheet_by_role(self, role: str) -> SpreadsheetConfig | None:
         """按 role 查 spreadsheet 配置;不存在返回 None。"""
@@ -152,5 +154,9 @@ def load_config(secrets_path: Path, sheets_path: Path) -> AppConfig:
         public_api_key=(
             _env("CHECKGPROBOT_PUBLIC_API_KEY")
             or secrets.get("public_api_key", "")
+        ),
+        review_api_key=(
+            _env("CHECKGPROBOT_REVIEW_API_KEY")
+            or secrets.get("review_api_key", "")
         ),
     )

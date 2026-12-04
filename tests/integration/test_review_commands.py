@@ -3,6 +3,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+from fastapi.testclient import TestClient
 
 from src.models.project import Mapping
 from src.models.review import ReviewTask
@@ -181,12 +182,48 @@ async def test_review_command_no_args_show_safe_usage():
     assert "/review_status" in update.message.reply_text.await_args.args[0]
 
 
-def test_lifespan_injects_app_review_workflow_into_bot_data():
-    from fastapi.testclient import TestClient
+@pytest.mark.asyncio
+async def test_review_prepare_unexpected_workflow_error_gets_safe_reply():
+    from src.bot.commands import review_prepare_cmd
+
+    workflow = MagicMock()
+    workflow.start_task.side_effect = RuntimeError("database password=secret")
+    context = _context(["PRJ-001"])
+    context.bot_data["review_workflow"] = workflow
+    update = _update()
+
+    await review_prepare_cmd(update, context)
+
+    text = update.message.reply_text.await_args.args[0]
+    assert text == "审核任务暂时无法处理，请稍后重试并联系管理员。"
+    assert "secret" not in text
+
+
+@pytest.mark.asyncio
+async def test_review_status_unexpected_workflow_error_gets_safe_reply():
+    from src.bot.commands import review_status_cmd
+
+    workflow = MagicMock()
+    workflow.get_task.side_effect = RuntimeError("database password=secret")
+    context = _context(["task-123"])
+    context.bot_data["review_workflow"] = workflow
+    update = _update()
+
+    await review_status_cmd(update, context)
+
+    text = update.message.reply_text.await_args.args[0]
+    assert text == "审核任务暂时无法处理，请稍后重试并联系管理员。"
+    assert "secret" not in text
+
+
+@pytest.mark.asyncio
+async def test_review_workflow_uses_production_cache_in_telegram_wiring():
     from src.web.app import create_app
+    from src.web.cache import ProjectCache
 
     cfg = MagicMock()
     cfg.telegram_bot_token = "test-token"
+    cfg.spreadsheets = []
     bot = MagicMock()
     bot.init = AsyncMock()
     bot.start_polling = AsyncMock()
@@ -194,9 +231,11 @@ def test_lifespan_injects_app_review_workflow_into_bot_data():
     bot._app.bot_data = {}
     bot._app.add_handler = MagicMock()
     app = create_app(cfg, MagicMock(), MagicMock(), MagicMock(), bot_service=bot)
+    production_cache = ProjectCache()
+    app.state.cache = production_cache
 
     with TestClient(app):
-        assert bot._app.bot_data["review_workflow"] is app.state.review_workflow
+        assert bot._app.bot_data["review_workflow"].cache is production_cache
 
 
 def test_register_handlers_injects_review_workflow_and_registers_commands():

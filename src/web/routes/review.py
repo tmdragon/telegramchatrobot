@@ -1,6 +1,8 @@
 """Internal API for review VPS assignments and preparation tasks."""
 from __future__ import annotations
 
+import secrets
+
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel
 
@@ -34,7 +36,15 @@ def _task_json(task: ReviewTask) -> dict:
             "error": task.error}
 
 
+def _require_review_key(request: Request) -> None:
+    configured = getattr(request.app.state, "review_api_key", "")
+    supplied = request.headers.get("x-review-api-key") or request.cookies.get("review_api_key", "")
+    if not isinstance(configured, str) or not configured or not secrets.compare_digest(supplied, configured):
+        raise HTTPException(status_code=401, detail="review API authentication required")
+
+
 def _workflow(request: Request):
+    _require_review_key(request)
     service = getattr(request.app.state, "review_workflow", None)
     if service is None:
         raise HTTPException(status_code=503, detail="review workflow not configured")
@@ -91,6 +101,7 @@ async def start_task(request: Request):
 
 @router.get("/tasks")
 def list_tasks(request: Request, project_id: str | None = None):
+    _require_review_key(request)
     tasks = request.app.state.store.list_review_tasks(project_id)
     tasks.sort(key=lambda task: (task.created_at, task.task_id), reverse=True)
     return {"tasks": [_task_json(task) for task in tasks]}

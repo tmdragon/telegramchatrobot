@@ -151,6 +151,7 @@ def main(argv: list[str] | None = None) -> int:
         broadcast_cfg=scheduler_cfg,
     )
     app.state.cache = cache
+    app.state.review_workflow.cache = cache
     app.state.broadcast_svc = broadcast_svc
     app.state.refresher = refresher  # 复用 scheduler 用的同一个实例
     app.state.scheduler_cfg = scheduler_cfg  # 商店监测手动触发用

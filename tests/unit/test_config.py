@@ -158,6 +158,15 @@ def test_public_api_key_defaults_to_empty(yaml_paths, monkeypatch):
     assert cfg.public_api_key == ""
 
 
+def test_review_api_key_read_from_yaml_and_env_override(yaml_paths, monkeypatch):
+    secrets, sheets = yaml_paths
+    secrets.write_text(secrets.read_text(encoding="utf-8") + "review_api_key: 'yaml-review-key'\n", encoding="utf-8")
+    monkeypatch.delenv("CHECKGPROBOT_REVIEW_API_KEY", raising=False)
+    assert load_config(secrets, sheets).review_api_key == "yaml-review-key"
+    monkeypatch.setenv("CHECKGPROBOT_REVIEW_API_KEY", "env-review-key")
+    assert load_config(secrets, sheets).review_api_key == "env-review-key"
+
+
 def test_missing_env_var_falls_back_to_yaml(yaml_paths, monkeypatch):
     """环境变量未设置时,使用 YAML 值."""
     for var in (

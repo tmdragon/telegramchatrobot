@@ -97,6 +97,7 @@ if [[ ! -f "$ETC_DIR/secrets.yaml" ]]; then
     echo "📝 生成 $ETC_DIR/secrets.yaml — 请编辑 telegram_bot_token / admin_chat_id:"
     echo "   nano $ETC_DIR/secrets.yaml"
     echo "ℹ️  要开对外查询接口(/api/v1)的话,再填 public_api_key(留空=不启用)"
+    echo "🔐 review_api_key 建议设置随机密钥;工作台页面会自动以安全 Cookie 调用内部 API"
 fi
 chmod 600 "$ETC_DIR/secrets.yaml"
 
