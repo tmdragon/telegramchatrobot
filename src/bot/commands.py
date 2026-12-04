@@ -330,7 +330,7 @@ async def review_prepare_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE)
     except Exception as exc:  # noqa: BLE001
         from src.web.review_workflow import ReviewWorkflowError
         if isinstance(exc, ReviewWorkflowError):
-            await _reply_plain(update, f"无法创建审核任务：{exc.detail}")
+            await _reply_plain(update, "无法创建审核任务，请确认项目配置后联系管理员。")
             return
         raise
     await _reply_plain(update, f"审核任务已创建: {task.task_id}\n后台状态: {task.status}")
