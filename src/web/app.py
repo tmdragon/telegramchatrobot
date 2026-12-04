@@ -66,6 +66,7 @@ def create_app(
                 broadcast_svc=broadcast_svc,
                 bot_service=bot_service,
                 store=store_ref,
+                review_workflow=app.state.review_workflow,
             )
             bot_service._app.bot_data["mapping_repo"] = mapping_repo
             # 3) 启动 polling（handlers 已注册）
