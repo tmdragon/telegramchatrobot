@@ -137,7 +137,7 @@ print(info["adjust_key"], info["open_service_url"])
    ```nginx
    location /api/v1/ {
        auth_basic off;
-       proxy_pass http://127.0.0.1:8765;
+       proxy_pass http://127.0.0.1:8080;
        ...
    }
    ```

@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project
 
-`checkGPRobot` is a personal-use, local-only app: it reads multiple Google Sheets tracking project status, exposes them in a local web UI at `http://127.0.0.1:8765`, and broadcasts progress to Telegram groups via a long-polling bot. Single Python process runs FastAPI + Bot + APScheduler together. Spec: [docs/superpowers/specs/2026-09-18-checkgprobot-design.md](docs/superpowers/specs/2026-09-18-checkgprobot-design.md).
+`checkGPRobot` is a personal-use, local-only app: it reads multiple Google Sheets tracking project status, exposes them in a local web UI at `http://127.0.0.1:80`, and broadcasts progress to Telegram groups via a long-polling bot. Single Python process runs FastAPI + Bot + APScheduler together. Spec: [docs/superpowers/specs/2026-09-18-checkgprobot-design.md](docs/superpowers/specs/2026-09-18-checkgprobot-design.md).
 
 ## Commands
 

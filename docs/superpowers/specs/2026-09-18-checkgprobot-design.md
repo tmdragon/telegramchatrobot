@@ -21,7 +21,7 @@
 
 - **单用户**、**本机运行**
 - Python 作为实现语言
-- 浏览器访问 `http://localhost:8765` 查看/编辑
+- 浏览器访问 `http://localhost/` 查看/编辑
 - 同一个 Telegram bot 账号加入多个群，按项目编号分发播报
 
 ### 1.3 范围
@@ -324,7 +324,7 @@ LEGAL_TRANSITIONS = {
 | `/project/{project_id}` | 项目详情（该项目在所有 sheet 中的全部字段） |
 | `/mappings` | 映射管理（CRUD + 测试发送 + 获取 chat_id 助手） |
 
-技术：Jinja2 模板 + 原生 JS（无 SPA），单页面应用不强求。FastAPI 端口 8765，绑定 `127.0.0.1`。
+技术：Jinja2 模板 + 原生 JS（无 SPA），单页面应用不强求。FastAPI 端口 80，绑定 `127.0.0.1`。
 
 ### 5.2 项目总览（`/`）
 
@@ -527,7 +527,7 @@ config/
 google_service_account_json: "data/credentials/gcp-sa.json"
 telegram_bot_token: "123456:ABC..."
 admin_chat_id: "123456789"
-ui_port: 8765
+ui_port: 80
 ui_bind: "127.0.0.1"
 ```
 
@@ -612,7 +612,7 @@ python run.py
 1. 校验 secrets
 2. 初始化 SQLite
 3. 立刻拉一次所有 sheet（失败记告警，不致命）
-4. 启动 FastAPI（绑定 `127.0.0.1:8765`）
+4. 启动 FastAPI（绑定 `127.0.0.1:80`）
 5. 启动 BotService long polling
 6. 启动 APScheduler
 7. 全部健康 → 打印 `✅ Ready` + 各端点
@@ -638,7 +638,7 @@ python run.py
 ### 11.1 功能验收
 
 - [ ] 启动后能成功认证 Google Sheets，拉取配置的 spreadsheets
-- [ ] 浏览器打开 `http://localhost:8765` 看到项目总览
+- [ ] 浏览器打开 `http://localhost/` 看到项目总览
 - [ ] 项目总览正确显示每个项目的项目编号、项目名、当前状态徽章、停留时长
 - [ ] 点进项目详情，能看到该项目在所有 sheet 中的字段
 - [ ] 编辑任意非已知字段并保存，验证 Google Sheets 中对应单元格被修改

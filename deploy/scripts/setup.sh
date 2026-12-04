@@ -129,6 +129,7 @@ if [[ ! -f "$ETC_DIR/secrets.env" ]]; then
 # CHECKGPROBOT_TELEGRAM_BOT_TOKEN=
 # CHECKGPROBOT_ADMIN_CHAT_ID=
 # CHECKGPROBOT_PUBLIC_API_KEY=
+# CHECKGPROBOT_UI_PORT=8080      # 应用端口;代码默认 80,但 nginx 占了 80,这里是 8080
 # GOOGLE_APPLICATION_CREDENTIALS=/etc/checkgprobot/gcp-sa.json
 EOF
     chmod 600 "$ETC_DIR/secrets.env"

@@ -31,6 +31,21 @@ def test_load_config_returns_app_config(tmp_path: Path):
     assert cfg.spreadsheets[0].id == "ss1"
 
 
+def test_ui_port_defaults_to_80_when_missing(tmp_path: Path):
+    """secrets.yaml 里没写 ui_port → 用默认端口 80。"""
+    secrets = tmp_path / "secrets.yaml"
+    sheets = tmp_path / "sheets.yaml"
+    secrets.write_text(
+        "google_service_account_json: data/credentials/gcp-sa.json\n"
+        "telegram_bot_token: '123:ABC'\n"
+        "admin_chat_id: '12345'\n",
+        encoding="utf-8",
+    )
+    sheets.write_text("spreadsheets: []\n", encoding="utf-8")
+    cfg = load_config(secrets, sheets)
+    assert cfg.ui_port == 80
+
+
 def test_load_config_missing_file_raises(tmp_path: Path):
     with pytest.raises(FileNotFoundError):
         load_config(tmp_path / "nope.yaml", tmp_path / "nope2.yaml")

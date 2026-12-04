@@ -126,7 +126,7 @@ def load_config(secrets_path: Path, sheets_path: Path) -> AppConfig:
             _env("CHECKGPROBOT_ADMIN_CHAT_ID") or secrets["admin_chat_id"]
         ),
         ui_port=int(
-            _env("CHECKGPROBOT_UI_PORT") or secrets.get("ui_port", 8765)
+            _env("CHECKGPROBOT_UI_PORT") or secrets.get("ui_port", 80)
         ),
         ui_bind=(
             _env("CHECKGPROBOT_UI_BIND") or secrets.get("ui_bind", "127.0.0.1")

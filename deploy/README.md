@@ -11,6 +11,16 @@
 
 > **默认建议先无域名上线**,以后买了域名直接重跑 setup.sh 切到 HTTPS,无需换 VM。
 
+### 端口分工
+
+| 角色 | 端口 | 说明 |
+|---|---|---|
+| 应用(uvicorn) | `80` | 代码里的默认端口,本机直接 `python run.py` 就是 `http://127.0.0.1/` |
+| 应用(服务器) | `8080` | 服务器的 80 被 nginx 占了,systemd 用 `CHECKGPROBOT_UI_PORT=8080` 改听 8080 |
+| nginx | `80` / `443` | 公网入口,反代到 `http://127.0.0.1:8080` |
+
+改端口优先动 `/etc/checkgprobot/secrets.env`(`CHECKGPROBOT_UI_PORT=`),它比 systemd unit 里的 `Environment=` 优先级更高;改完记得同步改 nginx 模板里的 `proxy_pass`。
+
 ## 一次性部署(无域名 / HTTP 模式)
 
 ### 1. 在阿里云控制台创建实例
@@ -63,7 +73,7 @@ systemctl restart checkgprobot
 
 # 看日志
 journalctl -u checkgprobot -n 50 -f
-# 应该看到 [config] [store] [data] [ui] Listening on http://127.0.0.1:8765
+# 应该看到 [config] [store] [data] [ui] Listening on http://127.0.0.1:8080
 # Ctrl+C 退出
 ```
 
@@ -209,8 +219,8 @@ sudo tail -f /var/log/nginx/error.log
 sudo systemctl restart checkgprobot
 sudo systemctl reload nginx
 
-# 检查端口（应用只监听 127.0.0.1:8765；公网入口是 nginx）
-ss -ltnp | grep -E '8765|443|80'
+# 检查端口（应用只监听 127.0.0.1:8080；公网入口是 nginx 的 80）
+ss -ltnp | grep -E '8080|443|80'
 ```
 
 ## 密钥覆盖优先级(从高到低)
@@ -224,7 +234,7 @@ ss -ltnp | grep -E '8765|443|80'
 
 - `/etc/checkgprobot/` 目录 `chmod 700`(只 root 可进)
 - `secrets.yaml` / `secrets.env` / `gcp-sa.json` 都 `chmod 600`
-- `8765` 端口对外**不开放**,只绑 `127.0.0.1`;公网入口走 nginx:443 + Basic Auth
+- `8080` 端口对外**不开放**,只绑 `127.0.0.1`;公网入口走 nginx:443 + Basic Auth
 - **轻量防火墙** 默认开 22/80/443;22 限制到你的 IP
 - root SSH 登录建议改成 key-only + 关掉密码登录(`/etc/ssh/sshd_config`)
 - Let's Encrypt 证书自动续期(certbot timer)
