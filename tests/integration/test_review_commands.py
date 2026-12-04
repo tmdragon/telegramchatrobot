@@ -57,6 +57,43 @@ async def test_customer_can_start_task_for_mapped_project_without_host():
 
 
 @pytest.mark.asyncio
+async def test_prepare_workflow_error_does_not_disclose_internal_detail():
+    from src.bot.commands import review_prepare_cmd
+    from src.web.review_workflow import ReviewWorkflowError
+
+    workflow = MagicMock()
+    workflow.start_task.side_effect = ReviewWorkflowError(
+        409, "host=10.2.3.4 username=operator password=hunter2"
+    )
+    context = _context(["PRJ-001"])
+    context.bot_data["review_workflow"] = workflow
+    update = _update()
+
+    await review_prepare_cmd(update, context)
+
+    text = update.message.reply_text.await_args.args[0]
+    assert "无法创建审核任务" in text
+    assert "10.2.3.4" not in text
+    assert "operator" not in text
+    assert "hunter2" not in text
+
+
+@pytest.mark.asyncio
+async def test_prepare_whitespace_project_id_shows_usage():
+    from src.bot.commands import review_prepare_cmd
+
+    workflow = MagicMock()
+    context = _context(["   "])
+    context.bot_data["review_workflow"] = workflow
+    update = _update()
+
+    await review_prepare_cmd(update, context)
+
+    workflow.start_task.assert_not_called()
+    assert "/review_prepare" in update.message.reply_text.await_args.args[0]
+
+
+@pytest.mark.asyncio
 async def test_customer_cannot_start_unmapped_project():
     from src.bot.commands import review_prepare_cmd
 
