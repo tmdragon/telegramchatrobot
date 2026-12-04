@@ -66,3 +66,10 @@ The failures are outside changed behavior: `tests/test_bot_service.py::test_star
 - Once configured, visit `/review` through the existing Basic-Auth-protected site. The response plants an HttpOnly cookie; browser JavaScript sends it automatically. Non-browser clients use the `X-Review-API-Key` header.
 - Cookie authentication relies on same-site browser behavior; SameSite=Strict limits cross-site request sending. Existing Basic Auth is not enforced by the application itself and remains the responsibility of the existing reverse proxy.
 - No Play Console or VPS operations were added.
+
+## Review dashboard login security fix
+
+- `/review` now returns 401 unless `X-Review-API-Key` or the `review_api_key` cookie matches the configured key using `secrets.compare_digest`; it does not retrieve or render dashboard data before that check and no longer sets a credential cookie on page GET.
+- Added a generic `/review/login` form page without project/VPS/task data. Its POST compares the submitted key server-side in constant time; successful login sets an HttpOnly, SameSite=Strict cookie (Secure on HTTPS) and redirects to `/review`. Failed login returns 401 without setting a cookie. Existing API header/cookie auth and deployment-level Basic Auth remain compatible.
+- TDD evidence: the new unauthenticated, login failure/success, and authenticated page tests were run before implementation; six failed for the expected missing behavior. Focused verification command: `python -m pytest tests/integration/test_review_workflow_api.py tests/integration/test_review_workflow_page.py -q`.
+- Verification result: 25 passed, 1 upstream Starlette deprecation warning.

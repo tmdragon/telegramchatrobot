@@ -52,15 +52,62 @@ def test_review_page_requires_configured_token(client):
     http, _ = client
     http.app.state.review_api_key = ""
     response = http.get("/review")
-    assert response.status_code == 503
-def test_review_page_sets_api_key_cookie_for_browser_javascript(client):
+    assert response.status_code == 401
+
+
+def test_review_page_without_auth_returns_no_dashboard_data_or_cookie(client):
     http, _ = client
-    response = http.get("/review")
+    response = http.get("/review", headers={"X-Review-API-Key": ""})
+    assert response.status_code == 401
+    assert "PRJ-1" not in response.text
+    assert "correct-token" not in response.text
+    assert "set-cookie" not in response.headers
+
+
+def test_review_login_page_is_generic_and_contains_no_key_or_project_data(client):
+    http, _ = client
+    response = http.get("/review/login")
     assert response.status_code == 200
-    cookie = response.headers["set-cookie"]
+    assert 'name="key"' in response.text
+    assert "PRJ-1" not in response.text
+    assert "correct-token" not in response.text
+    assert "correct-token" not in str(response.url)
+
+
+def test_review_login_rejects_wrong_key_without_setting_cookie(client):
+    http, _ = client
+    response = http.post("/review/login", data={"key": "wrong-token"}, follow_redirects=False)
+    assert response.status_code == 401
+    assert "set-cookie" not in response.headers
+    assert "correct-token" not in response.text
+
+
+def test_review_login_sets_strict_httponly_cookie_and_redirects(client):
+    http, _ = client
+    response = http.post("/review/login", data={"key": "correct-token"}, follow_redirects=False)
+    assert response.status_code == 303
+    assert response.headers["location"] == "/review"
+    cookie = response.headers["set-cookie"].lower()
     assert "review_api_key=correct-token" in cookie
-    assert "httponly" in cookie.lower()
-    assert "samesite=strict" in cookie.lower()
+    assert "httponly" in cookie
+    assert "samesite=strict" in cookie
+
+
+def test_review_page_accepts_authenticated_header_without_planting_cookie(client):
+    http, _ = client
+    response = http.get("/review", headers={"X-Review-API-Key": "correct-token"})
+    assert response.status_code == 200
+    assert "提审工作台" in response.text
+    assert "PRJ-1" in response.text
+    assert "set-cookie" not in response.headers
+
+
+def test_review_page_accepts_authenticated_cookie(client):
+    http, _ = client
+    http.cookies.set("review_api_key", "correct-token")
+    response = http.get("/review", headers={"X-Review-API-Key": ""})
+    assert response.status_code == 200
+    assert "提审工作台" in response.text
 
 
 def test_review_api_cookie_auth_works_for_browser_requests(client):
