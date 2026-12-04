@@ -1,8 +1,6 @@
 """Internal API for review VPS assignments and preparation tasks."""
 from __future__ import annotations
 
-from datetime import datetime
-
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel
 
@@ -45,8 +43,28 @@ def _workflow(request: Request):
     return service
 
 
+async def _request_data(request: Request, model):
+    content_type = request.headers.get("content-type", "").split(";", 1)[0].strip().lower()
+    if content_type == "application/json":
+        try:
+            return model.model_validate(await request.json())
+        except Exception:
+            raise HTTPException(status_code=422, detail="invalid JSON request body")
+    if content_type == "application/x-www-form-urlencoded" or content_type == "multipart/form-data":
+        form = await request.form()
+        values = dict(form)
+        if model is VpsBody:
+            values["enabled"] = values.get("enabled", "").lower() in {"1", "true", "on", "yes"}
+        try:
+            return model.model_validate(values)
+        except Exception:
+            raise HTTPException(status_code=422, detail="invalid form request body")
+    raise HTTPException(status_code=415, detail="expected JSON or form request body")
+
+
 @router.post("/vps")
-def configure_vps(request: Request, body: VpsBody):
+async def configure_vps(request: Request):
+    body = await _request_data(request, VpsBody)
     try:
         return _vps_json(_workflow(request).configure_vps(body.project_id, body.label, body.host, body.enabled))
     except ReviewWorkflowError as exc:
@@ -57,12 +75,14 @@ def configure_vps(request: Request, body: VpsBody):
 
 @router.get("/vps")
 def list_vps(request: Request, project_id: str | None = None):
+    _workflow(request)
     store = request.app.state.store
     return {"vps": [_vps_json(vps) for vps in store.list_review_vps(project_id)]}
 
 
 @router.post("/tasks", status_code=201)
-def start_task(request: Request, body: TaskBody):
+async def start_task(request: Request):
+    body = await _request_data(request, TaskBody)
     try:
         return _task_json(_workflow(request).start_task(body.project_id, body.source))
     except ReviewWorkflowError as exc:

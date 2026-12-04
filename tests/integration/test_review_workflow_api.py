@@ -62,6 +62,30 @@ def test_task_requires_exactly_one_enabled_vps(client):
     assert multiple.status_code == 409
 
 
+def test_vps_form_submission_is_accepted_and_lists_fixed_vps(client):
+    http, _ = client
+    response = http.post("/api/review/vps", data={
+        "project_id": "PRJ-1", "label": "Browser host", "host": "review.example.test", "enabled": "true",
+    })
+    assert response.status_code == 200
+    assert response.json()["label"] == "Browser host"
+
+
+def test_task_form_submission_is_accepted_and_creates_waiting_task(client):
+    http, store = client
+    store.save_review_vps(ReviewVps("one", "One", "192.0.2.1", "PRJ-1"))
+    response = http.post("/api/review/tasks", data={"project_id": "PRJ-1", "source": "web"})
+    assert response.status_code == 201
+    assert response.json()["status"] == "waiting_human"
+
+
+def test_list_vps_returns_service_unavailable_without_workflow(client):
+    http, _ = client
+    http.app.state.review_workflow = None
+    response = http.get("/api/review/vps")
+    assert response.status_code == 503
+
+
 @pytest.mark.parametrize("host", [
     "https://review.example.test", "review.example.test/path", "user@review.example.test",
     "review.example.test:22", "-bad.example", "bad..example",
