@@ -25,6 +25,25 @@ git pull --ff-only
 echo "=== pip install ==="
 .venv/bin/pip install -r requirements.txt
 
+echo "=== 同步 systemd unit ==="
+# unit 里的 CHECKGPROBOT_UI_PORT 决定应用听哪个端口，代码更新不会自动带过去
+cp deploy/systemd/checkgprobot.service /etc/systemd/system/checkgprobot.service
+systemctl daemon-reload
+
+echo "=== 同步 nginx 上游端口 ==="
+# 只改上游端口，保留当前模式（HTTP / HTTPS + 证书路径）不动
+NGINX_SITE=/etc/nginx/sites-available/checkgprobot
+APP_PORT=$(grep -oP 'CHECKGPROBOT_UI_PORT=\K[0-9]+' deploy/systemd/checkgprobot.service | head -1)
+APP_PORT="${APP_PORT:-8765}"
+if [[ -f "$NGINX_SITE" ]]; then
+    sed -i -E "s|http://127\.0\.0\.1:[0-9]+|http://127.0.0.1:${APP_PORT}|g" "$NGINX_SITE"
+    nginx -t
+    systemctl reload nginx
+    echo "✅ nginx 上游 → 127.0.0.1:${APP_PORT}"
+else
+    echo "⚠ 没有 $NGINX_SITE，跳过 nginx 配置同步"
+fi
+
 echo "=== 重启 checkgprobot ==="
 systemctl restart checkgprobot
 

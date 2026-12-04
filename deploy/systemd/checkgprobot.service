@@ -8,6 +8,9 @@ Type=simple
 User=root
 WorkingDirectory=/opt/checkgprobot
 Environment="PYTHONUNBUFFERED=1"
+# 应用默认端口是 80,但这台机器的 80 端口被 nginx 占了(公网入口),应用改听 8080,
+# nginx 再把请求转到 127.0.0.1:8080。secrets.env 里的同名变量优先级更高。
+Environment="CHECKGPROBOT_UI_PORT=8080"
 EnvironmentFile=/etc/checkgprobot/secrets.env
 ExecStart=/opt/checkgprobot/.venv/bin/python run.py \
     --secrets         /etc/checkgprobot/secrets.yaml \

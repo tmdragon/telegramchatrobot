@@ -80,10 +80,10 @@ python run.py --secrets config/secrets.yaml --sheets config/sheets.yaml
   • PRJ-001 项目一 — MAKING
   ...
 [mapping] Loaded K mappings
-[ui] Listening on http://127.0.0.1:8765
+[ui] Listening on http://127.0.0.1:80
 ```
 
-浏览器打开 `http://127.0.0.1:8765` 可访问：
+浏览器打开 `http://127.0.0.1/` 可访问：
 
 | 路径 | 页面 |
 |---|---|
@@ -98,7 +98,7 @@ JSON API：`/api/projects`、`/api/projects/{id}`、`/api/projects/{id}/fields/{
 
 停止：`Ctrl+C` 优雅退出。
 
-**注意**：服务绑定 `127.0.0.1:8765`，外部网络访问不到（spec §10.4）。
+**注意**：服务绑定 `127.0.0.1:80`，外部网络访问不到（spec §10.4）。
 
 ## Phase 3 — Telegram Bot & 定时播报
 
@@ -122,7 +122,7 @@ cp config/scheduler.yaml.example config/scheduler.yaml
 python run.py --secrets config/secrets.yaml --sheets config/sheets.yaml
 # 看到 [bot] token=xxx... admin=xxx
 # 看到 [scheduler] 2 cron jobs, weekdays_only=True
-# 浏览器打开 http://127.0.0.1:8765
+# 浏览器打开 http://127.0.0.1/
 ```
 
 ### 4. 测试发送
@@ -158,7 +158,7 @@ UI 项目映射管理页 → 选中 mapping → 「测试发送」按钮（Phase
 
 ## 生产部署（阿里云国内版 / 轻量应用服务器 / 香港节点 / Ubuntu 22.04）
 
-适用于把本项目从 `127.0.0.1:8765` 本地模式推到云端 HTTPS 入口。
+适用于把本项目从 `127.0.0.1:80` 本地模式推到云端 HTTPS 入口。
 
 **前置**：[aliyun.com](https://www.aliyun.com/) 账号；域名 DNS A 记录指向实例公网 IP；GCP service account JSON 准备好（访问 Google Sheets 用）。
 
