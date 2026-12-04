@@ -3,6 +3,7 @@
 {% block content %}
 <main class="page page--review">
   <header><h1>提审工作台</h1><p>固定 VPS 配置与提审准备任务；任务创建后交由人工处理。</p></header>
+  <div id="review-message" role="status" aria-live="polite"></div>
   <section>
     <h2>VPS 映射</h2>
     <form id="vps-form" action="/api/review/vps" method="post">
@@ -26,4 +27,29 @@
     {% if tasks %}<table><thead><tr><th>任务 ID</th><th>项目</th><th>状态</th><th>来源</th><th>创建时间</th></tr></thead><tbody>{% for task in tasks %}<tr><td>{{ task.task_id }}</td><td>{{ task.project_id }}</td><td>{{ task.status }}</td><td>{{ task.source }}</td><td>{{ task.created_at.isoformat() }}</td></tr>{% endfor %}</tbody></table>{% else %}<p>暂无任务。</p>{% endif %}
   </section>
 </main>
+<script>
+  for (const form of document.querySelectorAll('#vps-form, #task-form')) {
+    form.addEventListener('submit', async (event) => {
+      event.preventDefault();
+      const values = Object.fromEntries(new FormData(form));
+      if (form.id === 'vps-form') values.enabled = form.elements.enabled.checked;
+      const message = document.getElementById('review-message');
+      try {
+        const response = await fetch(form.action, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(values),
+        });
+        const result = await response.json();
+        if (!response.ok) throw new Error(result.detail || '请求失败');
+        message.textContent = form.id === 'vps-form'
+          ? 'VPS 映射已保存，请刷新页面查看。'
+          : `任务 ${result.task_id} 已创建，状态：${result.status}。`;
+        if (form.id === 'vps-form') form.reset();
+      } catch (error) {
+        message.textContent = error.message;
+      }
+    });
+  }
+</script>
 {% endblock %}

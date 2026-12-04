@@ -19,3 +19,6 @@ def test_review_page_shows_dashboard_and_vps_and_task_forms(tmp_path):
     assert "提审工作台" in response.text
     assert 'id="vps-form"' in response.text
     assert 'id="task-form"' in response.text
+    assert "Content-Type': 'application/json" in response.text or 'Content-Type: \'application/json\'' in response.text
+    assert "new FormData(form)" in response.text
+    assert "event.preventDefault()" in response.text
