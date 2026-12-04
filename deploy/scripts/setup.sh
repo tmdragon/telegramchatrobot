@@ -151,7 +151,21 @@ systemctl restart checkgprobot.service
 
 # nginx: 按模式选模板
 if [[ "$MODE" == "https" ]]; then
-    sed "s/YOUR_DOMAIN/${DOMAIN}/g" "$APP_DIR/deploy/nginx/checkgprobot.conf" \
+    # 顺序很重要：443 模板里写着证书路径，证书还没签发时 nginx -t 会直接失败。
+    # 所以先在现在的 HTTP(80) 站点上把证书签下来，再切 443 模板。
+    echo "=== 8/8 Let's Encrypt 证书 ==="
+    # 让 certbot 找得到对应域名的 server 块（当前配置是 server_name _）
+    if [[ -f /etc/nginx/sites-available/checkgprobot ]]; then
+        sed -i -E "s|^\s*server_name\s+[^;]+;|server_name ${DOMAIN};|" \
+            /etc/nginx/sites-available/checkgprobot
+        nginx -t && systemctl reload nginx
+    fi
+    # HTTP-01 校验走 80 端口，需要 80 对外开放
+    certbot --nginx -d "$DOMAIN" --non-interactive --agree-tos -m "$EMAIL" --redirect
+
+    # 证书已就位，现在切 443 模板
+    sed -e "s/YOUR_DOMAIN/${DOMAIN}/g" -e "s|server_name _;|server_name ${DOMAIN};|" \
+        "$APP_DIR/deploy/nginx/checkgprobot.conf" \
         > /etc/nginx/sites-available/checkgprobot
 else
     cp "$APP_DIR/deploy/nginx/checkgprobot-http.conf" \
@@ -162,11 +176,6 @@ rm -f /etc/nginx/sites-enabled/default
 
 nginx -t
 systemctl reload nginx
-
-if [[ "$MODE" == "https" ]]; then
-    echo "=== 8/8 Let's Encrypt 证书 ==="
-    certbot --nginx -d "$DOMAIN" --non-interactive --agree-tos -m "$EMAIL" --redirect
-fi
 
 # 取 VM 公网 IP（仅 http 模式用得到；失败时给个 fallback）
 PUBLIC_IP=$(curl -s --max-time 5 https://api.ipify.org 2>/dev/null \
