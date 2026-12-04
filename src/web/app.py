@@ -50,27 +50,33 @@ def create_app(
     async def lifespan(app: FastAPI):
         # === 启动 ===
         if bot_service is not None:
-            # 1) build + validate token（不动事件循环）
-            await bot_service.init(cfg.telegram_bot_token)
-            # 2) 注册 handlers + 注入 bot_data（在 initialize 之前完成——PTB v20+ 契约）
-            from src.bot.commands import register_handlers
+            try:
+                # 1) build + validate token（不动事件循环）
+                await bot_service.init(cfg.telegram_bot_token)
+                # 2) 注册 handlers + 注入 bot_data（在 initialize 之前完成——PTB v20+ 契约）
+                from src.bot.commands import register_handlers
 
-            cache = app.state.cache
-            broadcast_svc = app.state.broadcast_svc
-            store_ref = app.state.store
-            register_handlers(
-                bot_service._app,
-                admin_chat_id=admin_chat_id or 0,
-                admin_broadcast_chats=list(admin_broadcast_chats or []),
-                cache=cache,
-                broadcast_svc=broadcast_svc,
-                bot_service=bot_service,
-                store=store_ref,
-                review_workflow=app.state.review_workflow,
-            )
-            bot_service._app.bot_data["mapping_repo"] = mapping_repo
-            # 3) 启动 polling（handlers 已注册）
-            await bot_service.start_polling()
+                cache = app.state.cache
+                broadcast_svc = app.state.broadcast_svc
+                store_ref = app.state.store
+                register_handlers(
+                    bot_service._app,
+                    admin_chat_id=admin_chat_id or 0,
+                    admin_broadcast_chats=list(admin_broadcast_chats or []),
+                    cache=cache,
+                    broadcast_svc=broadcast_svc,
+                    bot_service=bot_service,
+                    store=store_ref,
+                    review_workflow=app.state.review_workflow,
+                )
+                bot_service._app.bot_data["mapping_repo"] = mapping_repo
+                # 3) 启动 polling（handlers 已注册）
+                await bot_service.start_polling()
+            except Exception as e:  # noqa: BLE001
+                # bot 起不来不该拖垮 Web UI：比如别处已有实例在用同一个 bot token
+                # （Telegram 抛 Conflict: terminated by other getUpdates request）、
+                # token 失效、网络不通。UI 照常开，bot 相关功能不可用。
+                print(f"[warn] Telegram bot 启动失败，Web UI 继续运行: {e}")
 
         if scheduler is not None:
             scheduler.start()

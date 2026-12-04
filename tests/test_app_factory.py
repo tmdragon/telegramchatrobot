@@ -1,4 +1,4 @@
-from unittest.mock import MagicMock
+from unittest.mock import AsyncMock, MagicMock
 
 from fastapi.testclient import TestClient
 
@@ -30,6 +30,23 @@ def test_create_app_accepts_bot_service_none():
     client = TestClient(app)
     r = client.get("/does/not/exist")
     assert r.status_code == 404
+
+
+def test_app_still_serves_when_bot_startup_fails():
+    """bot 起不来不能拖垮 Web UI。
+
+    典型场景:别的实例(比如服务器上那份)正用同一个 bot token 轮询,
+    Telegram 抛 Conflict: terminated by other getUpdates request。
+    """
+    cfg, store, sheet_repo, mapping_repo = _deps()
+    bot_service = MagicMock()
+    bot_service.init = AsyncMock(
+        side_effect=RuntimeError("Conflict: terminated by other getUpdates request")
+    )
+    app = create_app(cfg, store, sheet_repo, mapping_repo, bot_service=bot_service)
+    with TestClient(app) as client:
+        r = client.get("/health")
+    assert r.status_code == 200
 
 
 def test_jinja2_env_autoescape_on():
