@@ -1,5 +1,6 @@
 """Review workflow dashboard page."""
 import secrets
+from urllib.parse import urlsplit
 
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import HTMLResponse, RedirectResponse
@@ -35,6 +36,34 @@ def _identity(request: Request):
         request.headers.get("x-review-api-key"),
         request.cookies.get(SESSION_COOKIE),
     )
+
+
+def _artifact_rows(cache) -> list[dict]:
+    """按项目列出表里的产物下载链接（artifact_url 列）。
+
+    链接来自表格内容，所以只把 http(s) 的渲染成可点击的 <a>；其它 scheme
+    （javascript: 之类）一律当纯文本，避免表格内容变成页面脚本。
+    """
+    rows: list[dict] = []
+    for project in sorted(cache.list_projects(), key=lambda item: item.project_id):
+        links: list[dict] = []
+        for sheet in project.sheets:
+            for field in sheet.fields:
+                if field.recognized_as != "artifact_url":
+                    continue
+                value = str(field.value or "").strip()
+                if not value:
+                    continue
+                links.append({
+                    "url": value,
+                    "safe": urlsplit(value).scheme.lower() in {"http", "https"},
+                })
+        rows.append({
+            "project_id": project.project_id,
+            "project_name": project.project_name or "",
+            "links": links,
+        })
+    return rows
 
 
 @router.get("/review/login", response_class=HTMLResponse)
@@ -113,6 +142,7 @@ def review_workflow_page(request: Request):
             "page_name": "review",
             "projects": projects,
             "vps": vps,
+            "artifacts": _artifact_rows(cache) if cache else [],
             "tasks": tasks[:20],
             "details": details,
         },

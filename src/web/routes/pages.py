@@ -22,6 +22,7 @@ def _hydrate_from_store(store, cfg) -> list[Project]:
     若 cfg.spreadsheets 为空或 Store 无快照，返回空列表。
     """
     from src.sheets.parser import (
+        ARTIFACT_URL_CANDIDATES,
         HeaderDetector,
         PROJECT_ID_CANDIDATES,
         PROJECT_NAME_CANDIDATES,
@@ -49,6 +50,8 @@ def _hydrate_from_store(store, cfg) -> list[Project]:
         name_col = detector.find_column(PROJECT_NAME_CANDIDATES)
         # 冷启动也必须认出 vps_info：否则屏蔽与锁定都失效，凭据会明文出现在页面和接口里。
         vps_info_col = detector.find_column(VPS_INFO_CANDIDATES)
+        # 冷启动也必须认出 artifact_url：产物落地要从这一列取下载链接，认不出就取不到。
+        artifact_url_col = detector.find_column(ARTIFACT_URL_CANDIDATES)
 
         for row_idx, row in enumerate(rows[1:], start=2):
             if len(row) < len(headers):
@@ -67,6 +70,8 @@ def _hydrate_from_store(store, cfg) -> list[Project]:
                     recognized = "project_name"
                 elif vps_info_col is not None and col_idx == vps_info_col:
                     recognized = "vps_info"
+                elif artifact_url_col is not None and col_idx == artifact_url_col:
+                    recognized = "artifact_url"
                 fields.append(Field(
                     name=header, value=value, column_index=col_idx,
                     row_index=row_idx, recognized_as=recognized,

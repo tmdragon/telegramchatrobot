@@ -17,6 +17,7 @@ from src.config import SpreadsheetConfig
 from src.models.project import Field, Project, SheetView
 from src.sheets.parser import (
     ADJUST_KEY_CANDIDATES,
+    ARTIFACT_URL_CANDIDATES,
     A_PACKAGE_CANDIDATES,
     B_ENTRY_NAME_CANDIDATES,
     CHECK_MODE_CANDIDATES,
@@ -82,6 +83,7 @@ class SheetRepo:
             check_mode_col = detector.find_column(CHECK_MODE_CANDIDATES)
             proxy_country_col = detector.find_column(PROXY_COUNTRY_CANDIDATES)
             vps_info_col = detector.find_column(VPS_INFO_CANDIDATES)
+            artifact_url_col = detector.find_column(ARTIFACT_URL_CANDIDATES)
             # === WW 项目基础列（对外 API 要暴露，读路径必须认出来）===
             open_service_url_col = detector.find_column(OPEN_SERVICE_URL_CANDIDATES)
             adjust_key_col = detector.find_column(ADJUST_KEY_CANDIDATES)
@@ -133,6 +135,8 @@ class SheetRepo:
                         recognized = "proxy_country"
                     elif vps_info_col is not None and col_idx == vps_info_col:
                         recognized = "vps_info"
+                    elif artifact_url_col is not None and col_idx == artifact_url_col:
+                        recognized = "artifact_url"
                     elif open_service_url_col is not None and col_idx == open_service_url_col:
                         recognized = "open_service_url"
                     elif adjust_key_col is not None and col_idx == adjust_key_col:

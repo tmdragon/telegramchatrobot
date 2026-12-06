@@ -10,6 +10,37 @@
     {% if vps %}<table><thead><tr><th>项目</th><th>标签</th><th>状态</th></tr></thead><tbody>{% for item in vps %}<tr><td>{{ item.project_id }}</td><td>{{ item.label }}</td><td>{{ '已配置' if item.enabled else '未启用' }}</td></tr>{% endfor %}</tbody></table>{% else %}<p>暂无已创建任务的 VPS 记录。</p>{% endif %}
   </section>
   <section>
+    <h2>项目产物下载链接</h2>
+    <p>在 VPS 的浏览器里打开下面的链接下载 aab。服务器不参与传输，也不保存文件。</p>
+    {% if artifacts %}
+    <table>
+      <thead><tr><th>项目</th><th>名称</th><th>下载链接</th></tr></thead>
+      <tbody>
+      {% for item in artifacts %}
+        <tr>
+          <td>{{ item.project_id }}</td>
+          <td>{{ item.project_name }}</td>
+          <td>
+            {% if item.links %}
+              {% for link in item.links %}
+                {% if link.safe %}
+                  {% set expiry = link.url | artifact_expiry %}
+                  <div><a href="{{ link.url }}" target="_blank" rel="noreferrer noopener">{{ link.url }}</a>{% if expiry.text %} <span class="expiry-badge expiry-badge--{{ expiry.state }}" title="{{ expiry.title }}">{{ expiry.text }}</span>{% endif %}</div>
+                {% else %}
+                  <div>{{ link.url }}（不是 http(s) 链接，未做成可点击）</div>
+                {% endif %}
+              {% endfor %}
+            {% else %}
+              <span>未配置</span>
+            {% endif %}
+          </td>
+        </tr>
+      {% endfor %}
+      </tbody>
+    </table>
+    {% else %}<p>暂无项目数据。</p>{% endif %}
+  </section>
+  <section>
     <h2>启动提审准备任务</h2>
     <form id="task-form" action="/api/review/tasks" method="post">
       <label>项目 <select name="project_id" required>{% for project in projects %}<option value="{{ project.project_id }}">{{ project.project_id }} — {{ project.project_name or '' }}</option>{% endfor %}</select></label>

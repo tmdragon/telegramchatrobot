@@ -24,6 +24,9 @@ LAUNCH_REGION_CANDIDATES = ["上架地区", "发布地区", "地区", "Region", 
 PAYMENT_CANDIDATES = ["回款", "支付", "付款", "Payment", "payment", "Paid", "PAY"]
 # VPS 远程访问信息（值可能包含 URL、密码和 key；只允许内部使用，不在 UI/API 明文出现）
 VPS_INFO_CANDIDATES = ["VPS虚拟机信息", "VPS 虚拟机信息", "VPS信息", "VPS 信息", "vps_info"]
+# AAB 产物下载链接（提审产物落地用；外部地址，可能带签名令牌）
+ARTIFACT_URL_CANDIDATES = ["AAB下载链接", "AAB 下载链接", "下载链接", "产物下载链接",
+                           "安装包下载链接", "AAB链接", "AAB 链接", "artifact_url"]
 
 # === 用于 /info 命令（app store 投放参数）===
 CLASS_NAME_CANDIDATES = ["主activity类名", "主activity 的类名", "类名",

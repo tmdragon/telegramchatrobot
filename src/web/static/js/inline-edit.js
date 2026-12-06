@@ -9,6 +9,7 @@
 import { getJson, putJson, ApiError } from "./api.js";
 import { errors } from "./status-bar.js";
 import { buildStatusSelect, loadStatusOptions } from "./status-select.js";
+import { refreshExpiryBadge } from "./artifact-expiry.js";
 
 const LOCKED_RECOGNIZED_AS = new Set(["project_id"]);
 const FIELD_ID_KEY = "field-id";
@@ -97,6 +98,9 @@ async function _commit(cell) {
       tr.setAttribute(ORIGINAL_KEY, isSecret ? "" : originalValue);
     }
   }
+
+  // 链接换了/回滚了，徽章都要按服务端现在的值重算（成功走新值，失败走回滚后的旧值）。
+  await refreshExpiryBadge(cell, projectId, fieldId);
 }
 
 function _cancel(cell) {

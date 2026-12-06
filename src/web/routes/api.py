@@ -15,6 +15,7 @@ from pydantic import BaseModel
 from src.models.project import Mapping as MappingModel
 from src.models.status import normalize as normalize_status
 from src.sheets.repo import WriteVerificationError
+from src.web.artifact_links import describe_expiry
 from src.web.cache import LOCKED_RECOGNIZED_AS, SECRET_RECOGNIZED_AS
 from src.web.rename import RenameConflict, RenameError, rename_project
 
@@ -650,6 +651,30 @@ async def get_field_raw(request: Request, project_id: str, field_id: str):
     if field.recognized_as not in SECRET_RECOGNIZED_AS:
         raise HTTPException(status_code=400, detail="field is not a secret field")
     return {"field_id": field_id, "name": field.name, "value": field.value}
+
+
+@router.get("/projects/{project_id}/fields/{field_id}/expiry")
+async def get_field_expiry(request: Request, project_id: str, field_id: str):
+    """产物下载链接的有效期徽章数据。
+
+    内联编辑会把新链接写回表格，页面上的徽章必须跟着重算；判定逻辑只在服务端一份
+    （src/web/artifact_links.py），JS 不重复实现，避免两套阈值/文案各说各话。
+    响应只含状态、文案与过期时刻，不回显链接本身（链接带 sig）。
+    """
+    app = request.app
+    cache = app.state.cache
+    if cache is None or cache.empty():
+        raise HTTPException(status_code=503, detail="cache empty")
+    p = cache.get(project_id)
+    if p is None:
+        raise HTTPException(status_code=404, detail=f"project {project_id} not found")
+    _, sheet_name, row, col = _decode_field_id(field_id)
+    field = _locate_field(p, sheet_name, row, col)
+    if field is None:
+        raise HTTPException(status_code=404, detail="field not in current snapshot")
+    if field.recognized_as != "artifact_url":
+        raise HTTPException(status_code=400, detail="field is not an artifact url field")
+    return describe_expiry(field.value)
 
 
 @router.put("/projects/{project_id}/fields/{field_id}")

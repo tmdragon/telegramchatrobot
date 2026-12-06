@@ -27,6 +27,13 @@
       {% if is_vps_secret %}data-secret="true" title="点击显示并编辑"{% endif %}
       data-recognized-as="{{ field.recognized_as or '' }}">
     <span class="field-cell__display{% if is_derived %} hash-value{% endif %}">{{ display_value or "—" }}</span>
+    {# 产物下载链接：签名直链约 24 小时过期，徽章让人一眼看出还能不能用。 #}
+    {% if field.recognized_as == "artifact_url" %}
+      {% set expiry = field.value | artifact_expiry %}
+      {% if expiry.text %}
+        <span class="expiry-badge expiry-badge--{{ expiry.state }}" title="{{ expiry.title }}">{{ expiry.text }}</span>
+      {% endif %}
+    {% endif %}
     {% if is_locked %}
       <span class="field-cell__lock-icon" aria-label="locked">🔒</span>
     {% endif %}

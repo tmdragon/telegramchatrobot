@@ -21,6 +21,7 @@ from src.config import AppConfig
 from src.sheets.repo import SheetRepo
 from src.sheets.mapping_repo import MappingRepo
 from src.store.db import Store
+from src.web.artifact_links import describe_expiry
 from src.web.filters import humanize_duration, payment_badge, status_badge
 
 
@@ -129,6 +130,8 @@ def create_app(
     templates.env.filters["status_badge"] = status_badge
     templates.env.filters["payment_badge"] = payment_badge
     templates.env.filters["humanize_duration"] = humanize_duration
+    # 产物下载链接的有效期徽章：模板里 `url | artifact_expiry` 拿到 {state,text,title}。
+    templates.env.filters["artifact_expiry"] = describe_expiry
     app.state.templates = templates
 
     @app.get("/health")

@@ -205,6 +205,28 @@ a:hover { text-decoration: underline; }
 .status-badge--unknown .status-badge__dot { background: #71717a; }
 .status-badge--unknown { background: #f4f4f5; color: #3f3f46; }
 
+/* ===== 产物下载链接有效期徽章 =====
+ * 与 status-badge 同一套胶囊样式，但语义不同：这里只回答"链接还能不能用"。
+ * 颜色只由服务端解析出的 state 决定（ok/soon/expired/invalid）。
+ */
+.expiry-badge {
+  display: inline-flex;
+  align-items: center;
+  margin-left: var(--s-2);
+  padding: 3px var(--s-2);
+  border-radius: var(--r-pill);
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1;
+  white-space: nowrap;
+  background: var(--c-muted-soft);
+  color: var(--c-text);
+}
+.expiry-badge--ok { background: #dcfce7; color: #15803d; }
+.expiry-badge--soon { background: #fef3c7; color: #b45309; }
+.expiry-badge--expired { background: #fee2e2; color: #b91c1c; }
+.expiry-badge--invalid { background: #f4f4f5; color: #3f3f46; }
+
 /* ===== Overview table (card-style) ===== */
 .overview-card {
   background: var(--c-surface);
