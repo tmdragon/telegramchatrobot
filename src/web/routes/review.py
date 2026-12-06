@@ -14,13 +14,6 @@ from src.web.review_workflow import ReviewWorkflowError
 router = APIRouter(prefix="/api/review")
 
 
-class VpsBody(BaseModel):
-    project_id: str
-    label: str
-    host: str
-    enabled: bool = True
-
-
 class TaskBody(BaseModel):
     project_id: str
     source: str = "web"
@@ -63,7 +56,8 @@ class ApprovalDecisionBody(BaseModel):
 
 
 def _vps_json(vps: ReviewVps) -> dict:
-    return {"vps_id": vps.vps_id, "label": vps.label, "host": vps.host,
+    # host 不再对外：VPS 凭据只存在于项目数据里。
+    return {"vps_id": vps.vps_id, "label": vps.label,
             "project_id": vps.project_id, "enabled": vps.enabled}
 
 
@@ -152,8 +146,6 @@ async def _request_data(request: Request, model):
     if content_type == "application/x-www-form-urlencoded" or content_type == "multipart/form-data":
         form = await request.form()
         values = dict(form)
-        if model is VpsBody:
-            values["enabled"] = values.get("enabled", "").lower() in {"1", "true", "on", "yes"}
         try:
             return model.model_validate(values)
         except Exception:
@@ -163,13 +155,9 @@ async def _request_data(request: Request, model):
 
 @router.post("/vps")
 async def configure_vps(request: Request):
-    body = await _request_data(request, VpsBody)
-    try:
-        return _vps_json(_workflow(request).configure_vps(body.project_id, body.label, body.host, body.enabled))
-    except ReviewWorkflowError as exc:
-        raise HTTPException(status_code=exc.status_code, detail=exc.detail)
-    except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc))
+    """VPS 不再手工录入：来源是项目表里的 vps_info 列。保留端点以便旧页面得到明确答复。"""
+    _identity(request)
+    raise HTTPException(status_code=410, detail="VPS is configured in project data")
 
 
 @router.get("/vps")

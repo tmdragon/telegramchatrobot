@@ -80,13 +80,46 @@ def test_publish_task_requires_a_known_project(service):
 
 
 def test_legacy_prepare_entry_still_creates_waiting_human(service):
-    from src.models.review import ReviewVps
+    """VPS 现在来自项目数据的 vps_info 列；prepare 入口仍然创建 waiting_human。"""
+    from datetime import datetime, timezone
 
-    service.store.save_review_vps(ReviewVps("vps-1", "One", "192.0.2.1", "PRJ-1"))
+    from src.models.project import Field, Project, SheetView
+
+    service.cache.replace([Project(
+        project_id="PRJ-1",
+        project_name="Test project",
+        sheets=[SheetView(
+            spreadsheet_id="ss1",
+            sheet_name="项目主表",
+            fields=[Field(
+                name="VPS虚拟机信息", value="https://host.invalid/remote?key=SECRET",
+                column_index=2, row_index=2, recognized_as="vps_info",
+            )],
+            fetched_at=datetime.now(timezone.utc),
+        )],
+    )])
     task = service.start_task("PRJ-1", "telegram")
     assert task.status == "waiting_human"
-    assert task.vps_id == "vps-1"
+    assert task.vps_id.startswith("vps-")
     assert task.idempotency_key is None
+    stored_vps = service.store.list_review_vps("PRJ-1")[0]
+    assert stored_vps.host == ""
+    assert "SECRET" not in stored_vps.label
+
+
+def test_prepare_entry_requires_exactly_one_configured_vps(service):
+    from src.models.project import Project
+
+    service.cache.replace([Project(project_id="PRJ-1", project_name="Test project")])
+    with pytest.raises(ReviewWorkflowError) as excinfo:
+        service.start_task("PRJ-1", "telegram")
+    assert excinfo.value.status_code == 409
+
+
+def test_manual_vps_configuration_is_gone(service):
+    with pytest.raises(ReviewWorkflowError) as excinfo:
+        service.configure_vps("PRJ-1")
+    assert excinfo.value.status_code == 410
 
 
 def test_illegal_task_transition_is_rejected_and_audited(service):

@@ -1,13 +1,32 @@
+from datetime import datetime, timezone
 from unittest.mock import MagicMock
 
 import pytest
 from fastapi.testclient import TestClient
 
-from src.models.project import Project
-from src.models.review import ReviewVps
+from src.models.project import Field, Project, SheetView
 from src.store.db import Store
 from src.web.app import create_app
 from src.web.cache import ProjectCache
+
+VPS_SECRET = "https://host.invalid/remote?key=SECRET password=SECRET"
+
+
+def _project_with_vps(value: str = VPS_SECRET) -> Project:
+    """带一个已配置 vps_info 列的项目；VPS 凭据来自项目数据，不再手工录入。"""
+    return Project(
+        project_id="PRJ-1",
+        project_name="Test project",
+        sheets=[SheetView(
+            spreadsheet_id="ss1",
+            sheet_name="项目主表",
+            fields=[Field(
+                name="VPS虚拟机信息", value=value, column_index=2, row_index=2,
+                recognized_as="vps_info",
+            )],
+            fetched_at=datetime.now(timezone.utc),
+        )],
+    )
 
 
 @pytest.fixture
@@ -15,7 +34,7 @@ def client(tmp_path):
     store = Store(tmp_path / "review.db")
     store.init_schema()
     cache = ProjectCache()
-    cache.replace([Project(project_id="PRJ-1", project_name="Test project")])
+    cache.replace([_project_with_vps()])
     cfg = MagicMock()
     cfg.review_api_key = "correct-token"
     app = create_app(cfg, store, MagicMock(), MagicMock())
@@ -155,13 +174,13 @@ def test_review_api_rejects_raw_key_cookie(client):
     assert response.status_code == 401
 
 
+def test_vps_endpoint_is_disabled_and_task_round_trips(client):
     http, store = client
-    response = http.post("/api/review/vps", json={
+    disabled = http.post("/api/review/vps", json={
         "project_id": "PRJ-1", "label": "Review host", "host": "review.example.test", "enabled": True,
     })
-    assert response.status_code == 200
-    assert response.json()["host"] == "review.example.test"
-    assert http.get("/api/review/vps", params={"project_id": "PRJ-1"}).json()["vps"] == [response.json()]
+    assert disabled.status_code == 410
+    assert "review.example.test" not in disabled.text
 
     created = http.post("/api/review/tasks", json={
         "project_id": "PRJ-1", "source": "web", "task_id": "forged", "status": "completed",
@@ -172,6 +191,8 @@ def test_review_api_rejects_raw_key_cookie(client):
     assert task["task_id"] != "forged"
     assert task["status"] == "waiting_human"
     assert task["created_at"].startswith("20")
+    assert task["vps_id"].startswith("vps-")
+    assert "SECRET" not in created.text
     assert store.get_review_task(task["task_id"]) is not None
     assert http.get("/api/review/tasks", params={"project_id": "PRJ-1"}).json()["tasks"] == [task]
     assert http.get(f"/api/review/tasks/{task['task_id']}").json() == task
@@ -183,28 +204,60 @@ def test_task_requires_existing_project(client):
     assert response.status_code == 404
 
 
-def test_task_requires_exactly_one_enabled_vps(client):
-    http, store = client
+def test_task_requires_exactly_one_configured_vps(client):
+    http, _ = client
+    http.app.state.cache.replace([Project(project_id="PRJ-1", project_name="Test project")])
     missing = http.post("/api/review/tasks", json={"project_id": "PRJ-1", "source": "web"})
     assert missing.status_code == 409
-    store.save_review_vps(ReviewVps("one", "One", "192.0.2.1", "PRJ-1"))
-    store.save_review_vps(ReviewVps("two", "Two", "192.0.2.2", "PRJ-1"))
-    multiple = http.post("/api/review/tasks", json={"project_id": "PRJ-1", "source": "web"})
-    assert multiple.status_code == 409
+    assert missing.json()["detail"] == "project must have exactly one configured VPS"
 
 
-def test_vps_form_submission_is_accepted_and_lists_fixed_vps(client):
+def test_task_rejects_an_empty_vps_column(client):
+    http, _ = client
+    http.app.state.cache.replace([_project_with_vps("   ")])
+    response = http.post("/api/review/tasks", json={"project_id": "PRJ-1", "source": "web"})
+    assert response.status_code == 409
+
+
+def test_task_rejects_two_configured_vps_columns(client):
+    http, _ = client
+    project = _project_with_vps()
+    project.sheets.append(SheetView(
+        spreadsheet_id="ss2",
+        sheet_name="第二张表",
+        fields=[Field(
+            name="VPS信息", value="https://other.invalid/remote", column_index=3, row_index=2,
+            recognized_as="vps_info",
+        )],
+        fetched_at=datetime.now(timezone.utc),
+    ))
+    http.app.state.cache.replace([project])
+    response = http.post("/api/review/tasks", json={"project_id": "PRJ-1", "source": "web"})
+    assert response.status_code == 409
+
+
+def test_vps_listing_never_exposes_a_host_or_the_secret(client):
+    http, _ = client
+    http.post("/api/review/tasks", json={"project_id": "PRJ-1", "source": "web"})
+    listing = http.get("/api/review/vps", params={"project_id": "PRJ-1"})
+    assert listing.status_code == 200
+    entry = listing.json()["vps"][0]
+    assert entry["vps_id"].startswith("vps-")
+    assert "host" not in entry
+    assert "SECRET" not in listing.text
+
+
+def test_vps_form_submission_is_disabled(client):
     http, _ = client
     response = http.post("/api/review/vps", data={
         "project_id": "PRJ-1", "label": "Browser host", "host": "review.example.test", "enabled": "true",
     })
-    assert response.status_code == 200
-    assert response.json()["label"] == "Browser host"
+    assert response.status_code == 410
+    assert "review.example.test" not in response.text
 
 
 def test_task_form_submission_is_accepted_and_creates_waiting_task(client):
-    http, store = client
-    store.save_review_vps(ReviewVps("one", "One", "192.0.2.1", "PRJ-1"))
+    http, _ = client
     response = http.post("/api/review/tasks", data={"project_id": "PRJ-1", "source": "web"})
     assert response.status_code == 201
     assert response.json()["status"] == "waiting_human"
@@ -215,24 +268,3 @@ def test_list_vps_returns_service_unavailable_without_workflow(client):
     http.app.state.review_workflow = None
     response = http.get("/api/review/vps")
     assert response.status_code == 503
-
-
-@pytest.mark.parametrize("host", [
-    "https://review.example.test", "review.example.test/path", "user@review.example.test",
-    "review.example.test:22", "-bad.example", "bad..example",
-])
-def test_vps_host_rejects_urls_paths_credentials_ports_and_invalid_names(client, host):
-    http, _ = client
-    response = http.post("/api/review/vps", json={
-        "project_id": "PRJ-1", "label": "Review host", "host": host, "enabled": True,
-    })
-    assert response.status_code == 400
-
-
-def test_vps_accepts_ipv4_and_ipv6_addresses(client):
-    http, _ = client
-    for index, host in enumerate(("192.0.2.10", "2001:db8::10")):
-        response = http.post("/api/review/vps", json={
-            "project_id": "PRJ-1", "label": f"host-{index}", "host": host, "enabled": True,
-        })
-        assert response.status_code == 200

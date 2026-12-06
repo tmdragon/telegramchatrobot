@@ -163,6 +163,21 @@
 - 步骤 `attempt` 只在真正进入 `running` 时递增，同状态重复上报不计数。
 - 审计 `request_id` 由 HTTP 层填充（沿用 `X-Request-ID`，否则生成），不再是恒为 NULL 的列。
 
+### 阶段 0.5：VPS 来源改为项目数据（2026-12-06）
+
+阶段 0 推送后重做的一项改动：VPS 不再手工录入，改为读取项目表里的 VPS 列。
+
+- `src/sheets/parser.py`、`src/sheets/repo.py`：新增 `VPS_INFO_CANDIDATES`（`VPS虚拟机信息` / `VPS信息` / `vps_info` 等），识别为 `recognized_as="vps_info"`。
+- `src/web/routes/pages.py`：冷启动 `_hydrate_from_store` 同样识别 `vps_info`。**这是必须的一步**：屏蔽和锁定都挂在 `recognized_as` 上，冷启动不认就会让凭据在重启后明文出现在页面和接口里（已用探针复现，并补了回归测试）。
+- `src/web/cache.py`：`LOCKED_RECOGNIZED_AS` 加入 `vps_info`，该列不可编辑。
+- `src/web/routes/api.py`、`src/web/templates/partials/_field_row.html`：该列的值只回"已配置 / 未配置"，原值不进接口响应、不进 DOM 属性。
+- `src/web/review_workflow.py`：`configure_vps` 抛 410；`start_task` 要求项目恰好有一个已配置的 `vps_info` 字段，`vps_id` 由 `项目:列名:列号` 派生（不含行号，避免表内插行让历史任务引用失效）；写入 `review_vps` 的记录 `host` 留空，凭据不复制进该表。
+- `src/web/routes/review.py`：`POST /api/review/vps` 返回 410；`_vps_json` 不再返回 `host`。
+- `src/web/templates/review_workflow.html`：删除 VPS 表单，只显示是否已配置。
+- 测试：新增 `tests/unit/test_vps_info_redaction.py`（识别、冷启动、接口、页面、写入锁定）；更新提审 API/页面测试与 prepare 服务测试。
+
+运维影响（部署前必须确认）：创建提审准备任务现在要求项目表里存在已填写的 VPS 列，否则返回 409 `project must have exactly one configured VPS`；网页端与 Telegram `/review_prepare` 都受影响。
+
 验收：
 
 - 非法转移全部被拒绝（转移矩阵全覆盖单测）。

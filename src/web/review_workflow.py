@@ -2,8 +2,6 @@
 from __future__ import annotations
 
 import hashlib
-import ipaddress
-import re
 import uuid
 from datetime import datetime, timezone
 
@@ -20,7 +18,7 @@ from src.models.review import (
 from src.store.db import Store
 from src.web.cache import ProjectCache
 
-_HOST_LABEL_RE = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?$")
+VPS_LABEL = "项目 VPS"
 
 
 class ReviewWorkflowError(Exception):
@@ -48,29 +46,32 @@ class ReviewWorkflow:
         self.store = store
         self.cache = cache
 
-    # ---------- 既有 VPS / prepare 流程（行为不变） ----------
+    # ---------- 既有 prepare 流程（VPS 改由项目数据提供） ----------
 
-    def configure_vps(self, project_id: str, label: str, host: str, enabled: bool = True) -> ReviewVps:
-        project_id, label, host = project_id.strip(), label.strip(), host.strip()
-        if not project_id or not label or len(label) > 100:
-            raise ValueError("project_id and a label of at most 100 characters are required")
-        if self.cache.get(project_id) is None:
-            raise ReviewWorkflowError(404, f"project {project_id} not found")
-        if not _valid_host(host):
-            raise ValueError("host must be a hostname or IP address without a URL, path, port, or credentials")
-        existing = next((v for v in self.store.list_review_vps(project_id) if v.label == label), None)
-        vps = ReviewVps(existing.vps_id if existing else str(uuid.uuid4()), label, host, project_id, enabled)
-        self.store.save_review_vps(vps)
-        return vps
+    def configure_vps(self, project_id: str, label: str = VPS_LABEL, enabled: bool = True) -> ReviewVps:
+        """VPS 不再手工录入：来源是项目表里的 vps_info 列。"""
+        raise ReviewWorkflowError(410, "VPS is configured in project data")
 
     def start_task(self, project_id: str, source: str) -> ReviewTask:
-        if self.cache.get(project_id) is None:
+        project = self.cache.get(project_id)
+        if project is None:
             raise ReviewWorkflowError(404, f"project {project_id} not found")
-        enabled = [v for v in self.store.list_review_vps(project_id) if v.enabled]
-        if len(enabled) != 1:
-            raise ReviewWorkflowError(409, "project must have exactly one enabled VPS")
+        configured = [
+            field
+            for sheet in project.sheets
+            for field in sheet.fields
+            if field.recognized_as == "vps_info" and str(field.value or "").strip()
+        ]
+        if len(configured) != 1:
+            raise ReviewWorkflowError(409, "project must have exactly one configured VPS")
+        field = configured[0]
+        # vps_id 只依赖项目、列名和列号：行号会随表内插行变化，用它会让历史任务的引用失效。
+        identity = f"{project_id}:{field.name}:{field.column_index}"
+        vps_id = "vps-" + hashlib.sha256(identity.encode("utf-8")).hexdigest()[:24]
+        # host 留空：凭据只留在项目数据里，不复制进 review_vps。
+        self.store.save_review_vps(ReviewVps(vps_id, VPS_LABEL, "", project_id, True))
         now = datetime.now(timezone.utc)
-        task = ReviewTask(str(uuid.uuid4()), project_id, enabled[0].vps_id, "waiting_human", source, now, now)
+        task = ReviewTask(str(uuid.uuid4()), project_id, vps_id, "waiting_human", source, now, now)
         self.store.create_review_task(task)
         return task
 
@@ -347,17 +348,3 @@ class ReviewWorkflow:
                 request_id=request_id, error=error,
             )
         )
-
-
-def _valid_host(host: str) -> bool:
-    if not host or any(char in host for char in "/@?#[]\\") or any(ch.isspace() for ch in host):
-        return False
-    try:
-        ipaddress.ip_address(host)
-        return True
-    except ValueError:
-        pass
-    if ":" in host or len(host) > 253 or host.endswith("."):
-        return False
-    labels = host.split(".")
-    return all(_HOST_LABEL_RE.fullmatch(label) for label in labels)

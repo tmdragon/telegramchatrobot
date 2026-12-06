@@ -2,18 +2,12 @@
 {% block title %}提审工作台 — checkGPRobot{% endblock %}
 {% block content %}
 <main class="page page--review">
-  <header><h1>提审工作台</h1><p>固定 VPS 配置与提审准备任务；任务创建后交由人工处理。</p></header>
+  <header><h1>提审工作台</h1><p>VPS 由项目表提供；提审准备任务创建后交由人工处理。</p></header>
   <div id="review-message" role="status" aria-live="polite"></div>
   <section>
-    <h2>VPS 映射</h2>
-    <form id="vps-form" action="/api/review/vps" method="post">
-      <label>项目 <select name="project_id" required>{% for project in projects %}<option value="{{ project.project_id }}">{{ project.project_id }} — {{ project.project_name or '' }}</option>{% endfor %}</select></label>
-      <label>标签 <input name="label" required maxlength="100"></label>
-      <label>主机名或 IP <input name="host" required autocomplete="off"></label>
-      <label><input name="enabled" type="checkbox" checked>启用</label>
-      <button type="submit">保存 VPS</button>
-    </form>
-    {% if vps %}<table><thead><tr><th>项目</th><th>标签</th><th>主机</th><th>状态</th></tr></thead><tbody>{% for item in vps %}<tr><td>{{ item.project_id }}</td><td>{{ item.label }}</td><td>{{ item.host }}</td><td>{{ '启用' if item.enabled else '停用' }}</td></tr>{% endfor %}</tbody></table>{% else %}<p>暂无 VPS 映射。</p>{% endif %}
+    <h2>项目 VPS 配置</h2>
+    <p>VPS 信息由项目表的 VPS 列提供，这里只显示是否已配置；凭据不会显示在页面上。</p>
+    {% if vps %}<table><thead><tr><th>项目</th><th>标签</th><th>状态</th></tr></thead><tbody>{% for item in vps %}<tr><td>{{ item.project_id }}</td><td>{{ item.label }}</td><td>{{ '已配置' if item.enabled else '未启用' }}</td></tr>{% endfor %}</tbody></table>{% else %}<p>暂无已创建任务的 VPS 记录。</p>{% endif %}
   </section>
   <section>
     <h2>启动提审准备任务</h2>
@@ -46,11 +40,10 @@
   </section>
 </main>
 <script>
-  for (const form of document.querySelectorAll('#vps-form, #task-form')) {
+  for (const form of document.querySelectorAll('#task-form')) {
     form.addEventListener('submit', async (event) => {
       event.preventDefault();
       const values = Object.fromEntries(new FormData(form));
-      if (form.id === 'vps-form') values.enabled = form.elements.enabled.checked;
       const message = document.getElementById('review-message');
       try {
         const response = await fetch(form.action, {
@@ -60,10 +53,7 @@
         });
         const result = await response.json();
         if (!response.ok) throw new Error(result.detail || '请求失败');
-        message.textContent = form.id === 'vps-form'
-          ? 'VPS 映射已保存，请刷新页面查看。'
-          : `任务 ${result.task_id} 已创建，状态：${result.status}。`;
-        if (form.id === 'vps-form') form.reset();
+        message.textContent = `任务 ${result.task_id} 已创建，状态：${result.status}。`;
       } catch (error) {
         message.textContent = error.message;
       }
