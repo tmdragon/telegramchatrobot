@@ -1,0 +1,136 @@
+"""vps_info 凭据屏蔽：识别、冷启动、接口、模板、写入锁定。
+
+VPS 列的值可能包含 URL、密码和 key。它必须：
+1. 被 SheetRepo 和冷启动 hydrate 两条路径都识别为 vps_info；
+2. 在项目详情接口和页面上只显示"已配置/未配置"，不出现原值；
+3. 不可编辑。
+"""
+from __future__ import annotations
+
+import json
+from datetime import datetime, timezone
+from unittest.mock import MagicMock
+
+from fastapi.testclient import TestClient
+
+from src.models.project import Field, Project, SheetView
+from src.models.status import StatusCode
+from src.sheets.parser import VPS_INFO_CANDIDATES, HeaderDetector
+from src.store.db import Store
+from src.web.app import create_app
+from src.web.cache import LOCKED_RECOGNIZED_AS, ProjectCache
+from src.web.routes.pages import _hydrate_from_store
+
+SECRET = "https://host.invalid/remote?key=SECRET password=SECRET"
+NOW = datetime(2026, 12, 6, 12, 0, tzinfo=timezone.utc)
+
+
+def _app():
+    cfg = MagicMock()
+    cfg.ui_bind = "127.0.0.1"
+    cfg.ui_port = 8765
+    cfg.spreadsheets = []
+    app = create_app(cfg, MagicMock(), MagicMock(), MagicMock(), bot_service=None)
+    cache = ProjectCache()
+    app.state.cache = cache
+    return TestClient(app), cache
+
+
+def _project(value: str = SECRET) -> Project:
+    return Project(
+        project_id="PRJ-001",
+        project_name="项目一",
+        status=StatusCode.MAKING,
+        status_changed_at=NOW,
+        sheets=[SheetView(
+            spreadsheet_id="ss1",
+            sheet_name="项目主表",
+            fields=[
+                Field(name="项目编号", value="PRJ-001", column_index=1, row_index=2,
+                      recognized_as="project_id"),
+                Field(name="VPS虚拟机信息", value=value, column_index=2, row_index=2,
+                      recognized_as="vps_info"),
+            ],
+            fetched_at=NOW,
+        )],
+    )
+
+
+def test_vps_candidates_are_declared_and_detected():
+    assert "VPS虚拟机信息" in VPS_INFO_CANDIDATES
+    detector = HeaderDetector(["项目编号", "VPS虚拟机信息"])
+    assert detector.find_column(VPS_INFO_CANDIDATES) == 2
+
+
+def test_vps_info_is_locked():
+    assert "vps_info" in LOCKED_RECOGNIZED_AS
+
+
+def test_cold_start_hydrate_recognises_vps_info(tmp_path):
+    """冷启动（服务重启、首次刷新之前）也必须认出 vps_info，否则屏蔽和锁定全部失效。"""
+    store = Store(tmp_path / "probe.db")
+    store.init_schema()
+    rows = [
+        ["项目编号", "项目名称", "VPS虚拟机信息"],
+        ["PRJ-001", "项目一", SECRET],
+    ]
+    store.save_sheet_snapshot("ss1", "项目主表", NOW, json.dumps(rows, ensure_ascii=False), None)
+
+    cfg = MagicMock()
+    sheet = MagicMock()
+    sheet.id = "ss1"
+    sheet.name = "项目主表"
+    cfg.spreadsheets = [sheet]
+
+    projects = _hydrate_from_store(store, cfg)
+    fields = [f for p in projects for sv in p.sheets for f in sv.fields]
+    vps_fields = [f for f in fields if f.name == "VPS虚拟机信息"]
+    assert len(vps_fields) == 1
+    assert vps_fields[0].recognized_as == "vps_info"
+
+
+def test_project_detail_api_never_returns_the_vps_value():
+    client, cache = _app()
+    cache.replace([_project()])
+
+    response = client.get("/api/projects/PRJ-001")
+
+    assert response.status_code == 200
+    assert SECRET not in response.text
+    assert "SECRET" not in response.text
+    fields = response.json()["project"]["sheets"][0]["fields"]
+    vps = next(f for f in fields if f["recognized_as"] == "vps_info")
+    assert vps["value"] == "已配置"
+    assert vps["editable"] is False
+
+
+def test_project_detail_api_reports_an_empty_vps_column_as_not_configured():
+    client, cache = _app()
+    cache.replace([_project("   ")])
+
+    fields = client.get("/api/projects/PRJ-001").json()["project"]["sheets"][0]["fields"]
+    vps = next(f for f in fields if f["recognized_as"] == "vps_info")
+    assert vps["value"] == "未配置"
+
+
+def test_project_page_does_not_render_the_vps_value():
+    client, cache = _app()
+    cache.replace([_project()])
+
+    page = client.get("/project/PRJ-001")
+
+    assert page.status_code == 200
+    assert SECRET not in page.text
+    assert "SECRET" not in page.text
+
+
+def test_vps_field_cannot_be_edited():
+    client, cache = _app()
+    cache.replace([_project()])
+    field_id = "ss1::项目主表::2::2"
+
+    response = client.put(f"/api/projects/PRJ-001/fields/{field_id}", json={"new_value": "hacked"})
+
+    assert response.status_code == 400
+    assert "locked" in response.json()["detail"]
+    assert "hacked" not in response.text

@@ -35,6 +35,7 @@ from src.sheets.parser import (
     SHA256_CANDIDATES,
     STATUS_CANDIDATES,
     STORE_URL_CANDIDATES,
+    VPS_INFO_CANDIDATES,
     parse_package_name,
     parse_payment_status,
     parse_project_id,
@@ -80,6 +81,7 @@ class SheetRepo:
             hash_col = detector.find_column(HASH_CANDIDATES)
             check_mode_col = detector.find_column(CHECK_MODE_CANDIDATES)
             proxy_country_col = detector.find_column(PROXY_COUNTRY_CANDIDATES)
+            vps_info_col = detector.find_column(VPS_INFO_CANDIDATES)
             # === WW 项目基础列（对外 API 要暴露，读路径必须认出来）===
             open_service_url_col = detector.find_column(OPEN_SERVICE_URL_CANDIDATES)
             adjust_key_col = detector.find_column(ADJUST_KEY_CANDIDATES)
@@ -129,6 +131,8 @@ class SheetRepo:
                         recognized = "check_mode"
                     elif proxy_country_col is not None and col_idx == proxy_country_col:
                         recognized = "proxy_country"
+                    elif vps_info_col is not None and col_idx == vps_info_col:
+                        recognized = "vps_info"
                     elif open_service_url_col is not None and col_idx == open_service_url_col:
                         recognized = "open_service_url"
                     elif adjust_key_col is not None and col_idx == adjust_key_col:

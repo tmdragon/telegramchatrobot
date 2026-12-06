@@ -542,10 +542,15 @@ async def get_project_detail(request: Request, project_id: str):
         # 不是 sheet_name(那是 tab 名,会 404)
         fid = f"{sheet_view.spreadsheet_id}::{sheet_view.sheet_name}::{field.row_index}::{field.column_index}"
         editable = (field.recognized_as or "") not in LOCKED_RECOGNIZED_AS
+        # vps_info 装的是远程访问凭据：只回"是否已配置"，绝不回原值。
+        if field.recognized_as == "vps_info":
+            value = "已配置" if str(field.value or "").strip() else "未配置"
+        else:
+            value = field.value
         return {
             "field_id": fid,
             "name": field.name,
-            "value": field.value,
+            "value": value,
             "recognized_as": field.recognized_as,
             "editable": editable,
         }

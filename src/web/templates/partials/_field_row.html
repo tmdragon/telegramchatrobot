@@ -6,7 +6,9 @@
 {% set is_hash_field = field.name in ["HASH", "hash", "签名 hash", "jks_sha256"] %}
 {% set is_main_act_field = field.name in ["主activity 的类名", "主activity类名", "主activity", "main_activity", "MainActivity", "LauncherActivity"] %}
 {% set is_derived = is_hash_field or is_main_act_field %}
-{% set display_value = field.value %}
+{# vps_info 装的是远程访问凭据：只显示是否已配置，原值不渲染也不进 DOM 属性 #}
+{% set is_vps_secret = field.recognized_as == "vps_info" %}
+{% set display_value = ("已配置" if field.value else "未配置") if is_vps_secret else field.value %}
 {% if is_derived and gp_hash %}
   {% if is_hash_field and gp_hash.hash_key %}
     {% set display_value = gp_hash.hash_key %}
@@ -15,10 +17,10 @@
   {% endif %}
 {% endif %}
 {# gp_packer 派生的字段不可内联编辑:值由 server 派生,避免 sheet 写脏后再被覆盖 #}
-{% set is_locked = field.recognized_as in ["project_id"] or is_derived %}
+{% set is_locked = field.recognized_as in ["project_id", "vps_info"] or is_derived %}
 <tr class="sheet-row"
     data-field-id="{{ field_id }}"
-    data-original="{{ field.value }}">
+    data-original="{% if not is_vps_secret %}{{ field.value }}{% endif %}">
   <td class="field-cell__name">{{ field.name }}</td>
   <td class="field-cell {% if is_locked %}field-cell--locked{% else %}field-cell--editable{% endif %}"
       {% if not is_locked %}data-editable="true"{% endif %}
