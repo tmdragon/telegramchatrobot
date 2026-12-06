@@ -10,6 +10,7 @@
     <h1>Review login</h1>
     <form action="/review/login" method="post">
       <label>Access key <input type="password" name="key" required autocomplete="current-password"></label>
+      <label>操作人（可选，用于审批与审计留痕） <input type="text" name="actor" maxlength="50" autocomplete="off"></label>
       <button type="submit">Sign in</button>
     </form>
   </main>

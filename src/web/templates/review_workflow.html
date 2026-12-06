@@ -26,6 +26,24 @@
     <h2>最近任务</h2>
     {% if tasks %}<table><thead><tr><th>任务 ID</th><th>项目</th><th>状态</th><th>来源</th><th>创建时间</th></tr></thead><tbody>{% for task in tasks %}<tr><td>{{ task.task_id }}</td><td>{{ task.project_id }}</td><td>{{ task.status }}</td><td>{{ task.source }}</td><td>{{ task.created_at.isoformat() }}</td></tr>{% endfor %}</tbody></table>{% else %}<p>暂无任务。</p>{% endif %}
   </section>
+  <section>
+    <h2>任务明细（步骤 / 审批 / 审计）</h2>
+    {% if details %}
+      {% for item in details %}
+      <article>
+        <h3>{{ item.task.task_id }} — {{ item.task.project_id }} — {{ item.task.status }}</h3>
+        {% if item.task.package_name %}<p>包名 {{ item.task.package_name }} · 版本 {{ item.task.version_code }} · 轨道 {{ item.task.target_track }} · 产物 {{ item.task.artifact_sha256 }}</p>{% endif %}
+        <h4>步骤</h4>
+        {% if item.steps %}<table><thead><tr><th>#</th><th>步骤</th><th>状态</th><th>尝试</th><th>错误</th></tr></thead><tbody>{% for step in item.steps %}<tr><td>{{ step.seq }}</td><td>{{ step.step_key }}</td><td>{{ step.status }}</td><td>{{ step.attempt }}</td><td>{{ step.error or '' }}</td></tr>{% endfor %}</tbody></table>{% else %}<p>无步骤。</p>{% endif %}
+        <h4>审批</h4>
+        {% if item.approvals %}<table><thead><tr><th>步骤</th><th>动作</th><th>目标</th><th>决定</th><th>决定人</th><th>请求时间</th></tr></thead><tbody>{% for approval in item.approvals %}<tr><td>{{ approval.step_key }}</td><td>{{ approval.action }}</td><td>{{ approval.target }}</td><td>{{ approval.decision }}</td><td>{{ approval.decided_by or approval.requested_by }}</td><td>{{ approval.requested_at.isoformat() }}</td></tr>{% endfor %}</tbody></table>{% else %}<p>无审批记录。</p>{% endif %}
+        <h4>审计（最近 20 条）</h4>
+        {% if item.audit %}<table><thead><tr><th>时间</th><th>操作方</th><th>动作</th><th>步骤</th><th>前</th><th>后</th><th>错误</th></tr></thead><tbody>{% for entry in item.audit %}<tr><td>{{ entry.at.isoformat() }}</td><td>{{ entry.actor }}{% if entry.actor_id %}（{{ entry.actor_id }}）{% endif %}</td><td>{{ entry.action }}</td><td>{{ entry.step_key or '' }}</td><td>{{ entry.before or '' }}</td><td>{{ entry.after or '' }}</td><td>{{ entry.error or '' }}</td></tr>{% endfor %}</tbody></table>{% else %}<p>无审计记录。</p>{% endif %}
+      </article>
+      {% endfor %}
+    {% else %}<p>暂无任务明细。</p>{% endif %}
+    <form action="/review/logout" method="post"><button type="submit">退出登录</button></form>
+  </section>
 </main>
 <script>
   for (const form of document.querySelectorAll('#vps-form, #task-form')) {

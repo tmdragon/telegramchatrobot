@@ -12,7 +12,18 @@ from pathlib import Path
 from typing import Optional
 
 from src.models.project import Mapping
-from src.models.review import REVIEW_TASK_STATUSES, ReviewTask, ReviewVps
+from src.models.review import (
+    REVIEW_APPROVAL_DECISIONS,
+    REVIEW_TASK_STATUSES,
+    ReviewApproval,
+    ReviewAudit,
+    ReviewSession,
+    ReviewStep,
+    ReviewTask,
+    ReviewVps,
+    validate_step_transition,
+    validate_task_transition,
+)
 
 
 SCHEMA = """
@@ -97,6 +108,58 @@ CREATE TABLE IF NOT EXISTS review_task (
   updated_at  TEXT NOT NULL,
   error       TEXT
 );
+
+CREATE TABLE IF NOT EXISTS review_step (
+  step_id      TEXT PRIMARY KEY,
+  task_id      TEXT NOT NULL,
+  step_key     TEXT NOT NULL,
+  seq          INTEGER NOT NULL,
+  status       TEXT NOT NULL,
+  attempt      INTEGER NOT NULL DEFAULT 0,
+  payload_hash TEXT,
+  started_at   TEXT,
+  finished_at  TEXT,
+  error        TEXT,
+  updated_at   TEXT
+);
+
+CREATE TABLE IF NOT EXISTS review_approval (
+  approval_id          TEXT PRIMARY KEY,
+  task_id              TEXT NOT NULL,
+  step_key             TEXT NOT NULL,
+  action               TEXT NOT NULL,
+  target               TEXT NOT NULL,
+  artifact_sha256      TEXT,
+  request_payload_hash TEXT NOT NULL,
+  requested_at         TEXT NOT NULL,
+  requested_by         TEXT NOT NULL,
+  decided_at           TEXT,
+  decided_by           TEXT,
+  decision             TEXT NOT NULL,
+  note                 TEXT
+);
+
+CREATE TABLE IF NOT EXISTS review_audit (
+  audit_id   TEXT PRIMARY KEY,
+  task_id    TEXT NOT NULL,
+  step_key   TEXT,
+  actor      TEXT NOT NULL,
+  actor_id   TEXT,
+  action     TEXT NOT NULL,
+  at         TEXT NOT NULL,
+  before     TEXT,
+  after      TEXT,
+  request_id TEXT,
+  error      TEXT
+);
+
+CREATE TABLE IF NOT EXISTS review_session (
+  session_id TEXT PRIMARY KEY,
+  actor      TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  expires_at TEXT NOT NULL,
+  revoked    INTEGER NOT NULL DEFAULT 0
+);
 """
 
 
@@ -116,6 +179,15 @@ class Store:
             self._ensure_column(conn, "project_state", "payment_code", "TEXT")
             self._ensure_column(conn, "project_state", "payment_changed_at", "TEXT")
             self._ensure_column(conn, "gp_packer_hash", "hash_key", "TEXT")
+            # 发布流扩展列：老库补齐，旧 prepare 任务留 NULL。
+            for col, decl in (
+                ("idempotency_key", "TEXT"),
+                ("package_name", "TEXT"),
+                ("version_code", "INTEGER"),
+                ("target_track", "TEXT"),
+                ("artifact_sha256", "TEXT"),
+            ):
+                self._ensure_column(conn, "review_task", col, decl)
             conn.commit()
 
     def _ensure_column(self, conn, table: str, col: str, decl: str) -> None:
@@ -151,25 +223,43 @@ class Store:
         with self._conn() as conn:
             conn.execute(
                 """INSERT INTO review_task
-                   (task_id, project_id, vps_id, status, source, created_at, updated_at, error)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+                   (task_id, project_id, vps_id, status, source, created_at, updated_at, error,
+                    idempotency_key, package_name, version_code, target_track, artifact_sha256)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                 (task.task_id, task.project_id, task.vps_id, task.status, task.source,
-                 task.created_at.isoformat(), task.updated_at.isoformat(), task.error),
+                 task.created_at.isoformat(), task.updated_at.isoformat(), task.error,
+                 task.idempotency_key, task.package_name, task.version_code,
+                 task.target_track, task.artifact_sha256),
             )
             conn.commit()
 
     @staticmethod
     def _review_task_from_row(row: sqlite3.Row) -> ReviewTask:
+        keys = set(row.keys())
+
+        def opt(name: str):
+            return row[name] if name in keys else None
+
         return ReviewTask(
             task_id=row["task_id"], project_id=row["project_id"], vps_id=row["vps_id"],
             status=row["status"], source=row["source"],
             created_at=datetime.fromisoformat(row["created_at"]),
             updated_at=datetime.fromisoformat(row["updated_at"]), error=row["error"],
+            idempotency_key=opt("idempotency_key"), package_name=opt("package_name"),
+            version_code=opt("version_code"), target_track=opt("target_track"),
+            artifact_sha256=opt("artifact_sha256"),
         )
 
     def get_review_task(self, task_id: str) -> ReviewTask | None:
         with self._conn() as conn:
             row = conn.execute("SELECT * FROM review_task WHERE task_id = ?", (task_id,)).fetchone()
+        return self._review_task_from_row(row) if row else None
+
+    def get_review_task_by_idempotency_key(self, key: str) -> ReviewTask | None:
+        with self._conn() as conn:
+            row = conn.execute(
+                "SELECT * FROM review_task WHERE idempotency_key = ?", (key,)
+            ).fetchone()
         return self._review_task_from_row(row) if row else None
 
     def list_review_tasks(self, project_id: str | None = None) -> list[ReviewTask]:
@@ -182,6 +272,237 @@ class Store:
         with self._conn() as conn:
             rows = conn.execute(query, params).fetchall()
         return [self._review_task_from_row(row) for row in rows]
+
+    def update_review_task(self, task: ReviewTask) -> None:
+        """更新任务；状态变化必须符合转移矩阵，状态不变时只更新其余字段。"""
+        current = self.get_review_task(task.task_id)
+        if current is None:
+            raise ValueError(f"unknown review task: {task.task_id}")
+        if task.status != current.status:
+            validate_task_transition(current.status, task.status)
+        with self._conn() as conn:
+            conn.execute(
+                """UPDATE review_task
+                   SET status = ?, updated_at = ?, error = ?, package_name = ?, version_code = ?,
+                       target_track = ?, artifact_sha256 = ?
+                   WHERE task_id = ?""",
+                (task.status, task.updated_at.isoformat(), task.error, task.package_name,
+                 task.version_code, task.target_track, task.artifact_sha256, task.task_id),
+            )
+            conn.commit()
+
+    # ---------- 步骤 ----------
+
+    def create_review_step(self, step: ReviewStep) -> None:
+        with self._conn() as conn:
+            conn.execute(
+                """INSERT INTO review_step
+                   (step_id, task_id, step_key, seq, status, attempt, payload_hash,
+                    started_at, finished_at, error, updated_at)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                (step.step_id, step.task_id, step.step_key, step.seq, step.status, step.attempt,
+                 step.payload_hash,
+                 step.started_at.isoformat() if step.started_at else None,
+                 step.finished_at.isoformat() if step.finished_at else None,
+                 step.error,
+                 step.updated_at.isoformat() if step.updated_at else None),
+            )
+            conn.commit()
+
+    @staticmethod
+    def _review_step_from_row(row: sqlite3.Row) -> ReviewStep:
+        def dt(value):
+            return datetime.fromisoformat(value) if value else None
+
+        return ReviewStep(
+            step_id=row["step_id"], task_id=row["task_id"], step_key=row["step_key"],
+            seq=row["seq"], status=row["status"], attempt=row["attempt"],
+            payload_hash=row["payload_hash"], started_at=dt(row["started_at"]),
+            finished_at=dt(row["finished_at"]), error=row["error"],
+            updated_at=dt(row["updated_at"]),
+        )
+
+    def get_review_step(self, step_id: str) -> ReviewStep | None:
+        with self._conn() as conn:
+            row = conn.execute("SELECT * FROM review_step WHERE step_id = ?", (step_id,)).fetchone()
+        return self._review_step_from_row(row) if row else None
+
+    def list_review_steps(self, task_id: str) -> list[ReviewStep]:
+        with self._conn() as conn:
+            rows = conn.execute(
+                "SELECT * FROM review_step WHERE task_id = ? ORDER BY seq, step_id", (task_id,)
+            ).fetchall()
+        return [self._review_step_from_row(row) for row in rows]
+
+    def update_review_step(self, step: ReviewStep) -> None:
+        current = self.get_review_step(step.step_id)
+        if current is None:
+            raise ValueError(f"unknown review step: {step.step_id}")
+        if step.status != current.status:
+            validate_step_transition(current.status, step.status)
+        with self._conn() as conn:
+            conn.execute(
+                """UPDATE review_step
+                   SET status = ?, attempt = ?, payload_hash = ?, started_at = ?, finished_at = ?,
+                       error = ?, updated_at = ?
+                   WHERE step_id = ?""",
+                (step.status, step.attempt, step.payload_hash,
+                 step.started_at.isoformat() if step.started_at else None,
+                 step.finished_at.isoformat() if step.finished_at else None,
+                 step.error,
+                 step.updated_at.isoformat() if step.updated_at else None,
+                 step.step_id),
+            )
+            conn.commit()
+
+    # ---------- 审批 ----------
+
+    def create_review_approval(self, approval: ReviewApproval) -> None:
+        with self._conn() as conn:
+            conn.execute(
+                """INSERT INTO review_approval
+                   (approval_id, task_id, step_key, action, target, artifact_sha256,
+                    request_payload_hash, requested_at, requested_by, decided_at, decided_by,
+                    decision, note)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                (approval.approval_id, approval.task_id, approval.step_key, approval.action,
+                 approval.target, approval.artifact_sha256, approval.request_payload_hash,
+                 approval.requested_at.isoformat(), approval.requested_by,
+                 approval.decided_at.isoformat() if approval.decided_at else None,
+                 approval.decided_by, approval.decision, approval.note),
+            )
+            conn.commit()
+
+    @staticmethod
+    def _review_approval_from_row(row: sqlite3.Row) -> ReviewApproval:
+        return ReviewApproval(
+            approval_id=row["approval_id"], task_id=row["task_id"], step_key=row["step_key"],
+            action=row["action"], target=row["target"],
+            artifact_sha256=row["artifact_sha256"],
+            request_payload_hash=row["request_payload_hash"],
+            requested_at=datetime.fromisoformat(row["requested_at"]),
+            requested_by=row["requested_by"],
+            decided_at=datetime.fromisoformat(row["decided_at"]) if row["decided_at"] else None,
+            decided_by=row["decided_by"], decision=row["decision"], note=row["note"],
+        )
+
+    def get_review_approval(self, approval_id: str) -> ReviewApproval | None:
+        with self._conn() as conn:
+            row = conn.execute(
+                "SELECT * FROM review_approval WHERE approval_id = ?", (approval_id,)
+            ).fetchone()
+        return self._review_approval_from_row(row) if row else None
+
+    def list_review_approvals(self, task_id: str) -> list[ReviewApproval]:
+        with self._conn() as conn:
+            rows = conn.execute(
+                "SELECT * FROM review_approval WHERE task_id = ? ORDER BY requested_at, approval_id",
+                (task_id,),
+            ).fetchall()
+        return [self._review_approval_from_row(row) for row in rows]
+
+    def get_pending_review_approval(self, task_id: str, step_key: str) -> ReviewApproval | None:
+        with self._conn() as conn:
+            row = conn.execute(
+                """SELECT * FROM review_approval
+                   WHERE task_id = ? AND step_key = ? AND decision = 'pending'
+                   ORDER BY requested_at DESC LIMIT 1""",
+                (task_id, step_key),
+            ).fetchone()
+        return self._review_approval_from_row(row) if row else None
+
+    def decide_review_approval(
+        self,
+        approval_id: str,
+        decided_by: str,
+        decision: str,
+        decided_at: datetime,
+        note: str | None = None,
+    ) -> ReviewApproval:
+        """一次性裁决：pending 之外的状态不允许再改。"""
+        if decision not in REVIEW_APPROVAL_DECISIONS or decision == "pending":
+            raise ValueError(f"invalid review approval decision: {decision}")
+        current = self.get_review_approval(approval_id)
+        if current is None:
+            raise ValueError(f"unknown review approval: {approval_id}")
+        if current.decision != "pending":
+            raise ValueError(f"review approval already decided: {current.decision}")
+        with self._conn() as conn:
+            conn.execute(
+                """UPDATE review_approval
+                   SET decision = ?, decided_by = ?, decided_at = ?, note = ?
+                   WHERE approval_id = ?""",
+                (decision, decided_by, decided_at.isoformat(), note, approval_id),
+            )
+            conn.commit()
+        return self.get_review_approval(approval_id)
+
+    # ---------- 审计（只追加） ----------
+
+    def append_review_audit(self, entry: ReviewAudit) -> None:
+        with self._conn() as conn:
+            conn.execute(
+                """INSERT INTO review_audit
+                   (audit_id, task_id, step_key, actor, actor_id, action, at, before, after,
+                    request_id, error)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                (entry.audit_id, entry.task_id, entry.step_key, entry.actor, entry.actor_id,
+                 entry.action, entry.at.isoformat(), entry.before, entry.after,
+                 entry.request_id, entry.error),
+            )
+            conn.commit()
+
+    @staticmethod
+    def _review_audit_from_row(row: sqlite3.Row) -> ReviewAudit:
+        return ReviewAudit(
+            audit_id=row["audit_id"], task_id=row["task_id"], step_key=row["step_key"],
+            actor=row["actor"], actor_id=row["actor_id"], action=row["action"],
+            at=datetime.fromisoformat(row["at"]), before=row["before"], after=row["after"],
+            request_id=row["request_id"], error=row["error"],
+        )
+
+    def list_review_audit(self, task_id: str, limit: int = 200) -> list[ReviewAudit]:
+        with self._conn() as conn:
+            rows = conn.execute(
+                "SELECT * FROM review_audit WHERE task_id = ? ORDER BY at, audit_id LIMIT ?",
+                (task_id, limit),
+            ).fetchall()
+        return [self._review_audit_from_row(row) for row in rows]
+
+    # ---------- 会话 ----------
+
+    def create_review_session(self, session: ReviewSession) -> None:
+        with self._conn() as conn:
+            conn.execute(
+                """INSERT INTO review_session (session_id, actor, created_at, expires_at, revoked)
+                   VALUES (?, ?, ?, ?, ?)""",
+                (session.session_id, session.actor, session.created_at.isoformat(),
+                 session.expires_at.isoformat(), int(session.revoked)),
+            )
+            conn.commit()
+
+    @staticmethod
+    def _review_session_from_row(row: sqlite3.Row) -> ReviewSession:
+        return ReviewSession(
+            session_id=row["session_id"], actor=row["actor"],
+            created_at=datetime.fromisoformat(row["created_at"]),
+            expires_at=datetime.fromisoformat(row["expires_at"]),
+            revoked=bool(row["revoked"]),
+        )
+
+    def get_review_session(self, session_id: str) -> ReviewSession | None:
+        with self._conn() as conn:
+            row = conn.execute(
+                "SELECT * FROM review_session WHERE session_id = ?", (session_id,)
+            ).fetchone()
+        return self._review_session_from_row(row) if row else None
+
+    def revoke_review_session(self, session_id: str) -> None:
+        with self._conn() as conn:
+            conn.execute(
+                "UPDATE review_session SET revoked = 1 WHERE session_id = ?", (session_id,)
+            )
+            conn.commit()
 
     def save_sheet_snapshot(
         self,

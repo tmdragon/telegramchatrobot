@@ -37,7 +37,7 @@ def test_review_task_rejects_unknown_status(tmp_path: Path):
     store.init_schema()
     now = datetime.now(timezone.utc)
     with pytest.raises(ValueError, match="status"):
-        ReviewTask("task-1", "PRJ-1", "vps-1", "running", "web", now, now)
+        ReviewTask("task-1", "PRJ-1", "vps-1", "done", "web", now, now)
 
 
 def test_review_schema_initialization_is_repeatable(tmp_path: Path):

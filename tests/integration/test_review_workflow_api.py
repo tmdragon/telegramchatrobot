@@ -82,15 +82,28 @@ def test_review_login_rejects_wrong_key_without_setting_cookie(client):
     assert "correct-token" not in response.text
 
 
-def test_review_login_sets_strict_httponly_cookie_and_redirects(client):
+def test_review_login_sets_session_cookie_without_exposing_the_key(client):
     http, _ = client
-    response = http.post("/review/login", data={"key": "correct-token"}, follow_redirects=False)
+    response = http.post(
+        "/review/login", data={"key": "correct-token", "actor": "alice"}, follow_redirects=False
+    )
     assert response.status_code == 303
     assert response.headers["location"] == "/review"
-    cookie = response.headers["set-cookie"].lower()
-    assert "review_api_key=correct-token" in cookie
+    raw_cookie = response.headers["set-cookie"]
+    cookie = raw_cookie.lower()
+    assert "review_session=" in cookie
+    assert "correct-token" not in raw_cookie
     assert "httponly" in cookie
     assert "samesite=strict" in cookie
+
+
+def test_review_login_rate_limits_repeated_failures(client):
+    http, _ = client
+    for _ in range(5):
+        failed = http.post("/review/login", data={"key": "wrong-token"}, follow_redirects=False)
+        assert failed.status_code == 401
+    blocked = http.post("/review/login", data={"key": "correct-token"}, follow_redirects=False)
+    assert blocked.status_code == 429
 
 
 def test_review_page_accepts_authenticated_header_without_planting_cookie(client):
@@ -102,19 +115,44 @@ def test_review_page_accepts_authenticated_header_without_planting_cookie(client
     assert "set-cookie" not in response.headers
 
 
-def test_review_page_accepts_authenticated_cookie(client):
+def test_review_page_accepts_session_cookie(client):
     http, _ = client
-    http.cookies.set("review_api_key", "correct-token")
+    login = http.post("/review/login", data={"key": "correct-token"}, follow_redirects=False)
+    assert login.status_code == 303
     response = http.get("/review", headers={"X-Review-API-Key": ""})
     assert response.status_code == 200
     assert "提审工作台" in response.text
 
 
-def test_review_api_cookie_auth_works_for_browser_requests(client):
+def test_review_page_rejects_raw_key_cookie(client):
+    http, _ = client
+    http.cookies.set("review_api_key", "correct-token")
+    response = http.get("/review", headers={"X-Review-API-Key": ""})
+    assert response.status_code == 401
+
+
+def test_review_logout_revokes_session(client):
+    http, _ = client
+    http.post("/review/login", data={"key": "correct-token"}, follow_redirects=False)
+    assert http.get("/review", headers={"X-Review-API-Key": ""}).status_code == 200
+    logout = http.post("/review/logout", follow_redirects=False)
+    assert logout.status_code == 303
+    assert http.get("/review", headers={"X-Review-API-Key": ""}).status_code == 401
+
+
+def test_review_api_session_cookie_auth_works_for_browser_requests(client):
+    http, _ = client
+    login = http.post("/review/login", data={"key": "correct-token"}, follow_redirects=False)
+    assert login.status_code == 303
+    response = http.get("/api/review/vps", headers={"X-Review-API-Key": ""})
+    assert response.status_code == 200
+
+
+def test_review_api_rejects_raw_key_cookie(client):
     http, _ = client
     http.cookies.set("review_api_key", "correct-token")
     response = http.get("/api/review/vps", headers={"X-Review-API-Key": ""})
-    assert response.status_code == 200
+    assert response.status_code == 401
 
 
     http, store = client
