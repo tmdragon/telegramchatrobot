@@ -1348,3 +1348,10 @@ a.chip:hover {
 .hash-refresh-btn { align-self: flex-start; padding: var(--s-1) var(--s-3); background: var(--c-surface-2); border: 1px solid var(--c-border-soft); border-radius: var(--r-md); cursor: pointer; }
 .hash-refresh-btn:hover { background: var(--c-surface-3, #e8eaed); }
 .hash-refresh-btn:disabled { opacity: 0.5; cursor: wait; }
+
+/* AAB 下载地址区块：与 hash 区块同一套按钮外观，但事件单独绑（不能触发 hash 刷新）。 */
+.artifact-link-btn { align-self: flex-start; padding: var(--s-1) var(--s-3); background: var(--c-surface-2); border: 1px solid var(--c-border-soft); border-radius: var(--r-md); cursor: pointer; }
+.artifact-link-btn:hover { background: var(--c-surface-3, #e8eaed); }
+.artifact-link-btn:disabled { opacity: 0.5; cursor: wait; }
+/* 只读输入框：整条链接一点就全选，方便复制到远程桌面的浏览器里。 */
+.artifact-link-url { width: 100%; padding: 4px 6px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; }

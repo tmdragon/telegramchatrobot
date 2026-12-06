@@ -3,6 +3,9 @@
 提供：
 - list_appids() - 拿全量 appid 列表
 - get_info(appid) - 拿 /info（jks_sha256 等）
+- get_public_link(appid, type_) - 取产物公开下载链接及元数据（/api/v1/public-link，需 files 授权；链接不过期且跨重建稳定）
+- get_me() - 看当前 token 的身份与 grants（排查 403 用）
+- extract_public_link(payload) - 从 public-link 响应里兜底挑出 http(s) 链接（url 字段缺失时才用）
 - resolve_canonical_appid(project_id) - 大小写不敏感地把 project_id 解析为
   server 上的 appid（用 5min TTL 缓存）；三级匹配：完整名 → 括号前基础名 → 前缀
 - strip_paren_suffix(project_id) - 截掉括号后缀,取基础名（TTR-0680(6514b) → TTR-0680）
@@ -18,8 +21,10 @@
 from __future__ import annotations
 
 import configparser
+import json
 import time
-from typing import Optional
+from typing import Any, Iterator, Optional
+from urllib.parse import quote, urlsplit
 
 import httpx
 
@@ -91,7 +96,8 @@ class GpPackerClient:
             return data.get("detail")
         return None
 
-    async def _get_json(self, path: str) -> dict:
+    async def _get_json(self, path: str) -> Any:
+        """GET 并返回解析后的 JSON。多数端点返回 dict；public-link 可能返回裸字符串。"""
         url = f"{self.base_url}{path}"
         try:
             async with httpx.AsyncClient(timeout=self.timeout) as client:
@@ -102,7 +108,10 @@ class GpPackerClient:
         if r.status_code == 200:
             return r.json()
         if r.status_code == 404:
-            raise GpPackerNotFound("appid not found", status=404)
+            # 404 的含义随端点而变（keys: appid 不在磁盘；public-link: 该类型没有构建）。
+            # 所以把服务端 detail 原样带上，别在这里写死成 "appid not found"。
+            detail = self._extract_detail(r)
+            raise GpPackerNotFound(detail or "not found", status=404, detail=detail)
         if r.status_code in (401, 403):
             detail = self._extract_detail(r)
             raise GpPackerAuthError(
@@ -135,6 +144,51 @@ class GpPackerClient:
     async def get_info(self, appid: str) -> dict:
         """/info 响应原始 dict（jks_sha256 / jks_size / main_activity / properties）。"""
         return await self._get_json(f"/api/v1/keys/{appid}/info")
+
+    async def get_public_link(self, appid: str, *, type_: str = "aab") -> dict:
+        """取某 appid 某类型的公开下载链接及其元数据。
+
+        GET /api/v1/public-link/{appid}?type={type}
+
+        按官方文档（与早先手工给的 /d/library?expires=... 签名链接不是一回事）：
+        - 授权要 **files** grant，不是 keys。没有 → 403 forbidden。
+        - appid 先精确匹配，没有则接受"唯一的大小写不敏感匹配"，所以这里把
+          project_id 原样传过去，不额外解析规范名（解析要 keys 授权 + 一次 /keys/ 列表调用）。
+        - 返回的 url **不过期、且跨重建稳定**：签名只覆盖 appid 与文件类型，
+          重建后同一个 url 指向更新的文件。因此不需要"每次跑之前重新获取"。
+        - url 本身是凭据：持有者无需 token 即可下载，吊销 token 也不会让已发出的链接失效。
+          所以别把它写进共享范围超出预期的地方（表格、群消息、日志）。
+        - 404 = 该 appid 没有这个类型的构建，或被隐藏前缀过滤；400 = type 不是 apk/aab。
+
+        返回 dict：url / appid / filetype / filename / size / sha256 / modified_at。
+        """
+        path = f"/api/v1/public-link/{quote(appid, safe='')}?type={quote(type_, safe='')}"
+        payload = await self._get_json(path)
+        if not isinstance(payload, dict):
+            raise GpPackerError("public-link response is not a JSON object", status=200)
+        url = payload.get("url")
+        if not _is_http_url(url):
+            # 文档保证字段名就是 url；只有它缺失或不是 http(s) 时才退到形状识别兜底，
+            # 且仍然要求 http(s)——绝不把 javascript: 之类当成下载链接返回。
+            url = extract_public_link(payload)
+        if not url:
+            raise GpPackerError("public-link response has no http(s) url", status=200)
+        return {
+            "url": url,
+            "appid": payload.get("appid"),
+            "filetype": payload.get("filetype"),
+            "filename": payload.get("filename"),
+            "size": payload.get("size"),
+            "sha256": payload.get("sha256"),
+            "modified_at": payload.get("modified_at"),
+        }
+
+    async def get_me(self) -> dict:
+        """GET /api/v1/me —— 当前 token 的身份与 grants。
+
+        public-link 报 403 时先看这里：它要的是 files 授权，只有 keys 授权是不够的。
+        """
+        return await self._get_json("/api/v1/me")
 
     # ---------- 大小写不敏感 ----------
 
@@ -260,3 +314,72 @@ def parse_properties(text: str) -> dict[str, str]:
     except configparser.Error:
         return {}
     return {k: v for k, v in parser["default"].items()}
+
+
+# ---------- public-link 响应 → 链接 ----------
+
+# 常见字段名优先遍历；不认字段名也能工作，只是这些键先被看到。
+_LINK_KEYS = (
+    "url", "link", "public_link", "publicLink", "public_url", "publicUrl",
+    "download_url", "downloadUrl", "signed_url", "signedUrl", "href",
+)
+_MAX_DEPTH = 6
+
+
+def _is_http_url(value: Any) -> bool:
+    """只认 http(s) 且带主机名的绝对链接；其它一律 False。"""
+    if not isinstance(value, str):
+        return False
+    parts = urlsplit(value.strip())
+    return parts.scheme.lower() in ("http", "https") and bool(parts.netloc)
+
+
+def _iter_strings(payload: Any, depth: int = 0) -> Iterator[str]:
+    """深度优先吐出 payload 里的字符串；常见链接字段名优先。"""
+    if depth > _MAX_DEPTH:
+        return
+    if isinstance(payload, str):
+        yield payload
+    elif isinstance(payload, dict):
+        for key in _LINK_KEYS:
+            if key in payload:
+                yield from _iter_strings(payload[key], depth + 1)
+        for key, value in payload.items():
+            if key in _LINK_KEYS:
+                continue
+            yield from _iter_strings(value, depth + 1)
+    elif isinstance(payload, (list, tuple)):
+        for item in payload:
+            yield from _iter_strings(item, depth + 1)
+
+
+def extract_public_link(payload: Any) -> Optional[str]:
+    """兜底：从 public-link 响应里挑出 http(s) 链接；挑不到返回 None。
+
+    官方文档里字段名就是 `url`，正常路径不会走到这里。只有当 `url` 缺失或不是
+    http(s) 时才用它按形状找（带 expires/sig 的优先），避免因为服务端字段改名而整个功能挂掉。
+    """
+    candidates: list[str] = []
+    for text in _iter_strings(payload):
+        candidate = text.strip()
+        if not candidate:
+            continue
+        if candidate[0] in "{[":
+            # 响应可能是"JSON 字符串里再包一层 JSON"
+            try:
+                nested = json.loads(candidate)
+            except ValueError:
+                continue
+            nested_url = extract_public_link(nested)
+            if nested_url:
+                candidates.append(nested_url)
+            continue
+        if _is_http_url(candidate):
+            candidates.append(candidate)
+    if not candidates:
+        return None
+    for candidate in candidates:
+        query = urlsplit(candidate).query.lower()
+        if "expires=" in query or "sig=" in query:
+            return candidate
+    return candidates[0]

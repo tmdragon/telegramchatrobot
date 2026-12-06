@@ -79,6 +79,16 @@
     </div>
   </section>
 
+  {# AAB 下载地址：现场向 gp-packer 要，不落库、不写表格（链接是长期凭据） #}
+  <section class="hash-section artifact-link-section" data-project-id="{{ project.project_id }}">
+    <h2 class="hash-section__title">📦 AAB 下载地址 (gp-packer-server)</h2>
+    <div class="hash-section__body">
+      <div class="hash-section__empty artifact-link-empty">未获取。点击下方按钮向 gp-packer-server 要一条公开下载链接（不落库、不写表格）。</div>
+      <div class="artifact-link-result" hidden></div>
+      <button class="artifact-link-btn" data-project-id="{{ project.project_id }}">🔗 获取下载地址</button>
+    </div>
+  </section>
+
   {# 改编号 modal #}
   <div id="rename-modal" class="modal" hidden aria-hidden="true">
     <div class="modal__backdrop" data-modal-close></div>
@@ -132,6 +142,120 @@
           btn.textContent = original;
         }
       });
+    });
+  })();
+</script>
+
+<script>
+  // AAB 下载地址按钮：现场向 gp-packer 要链接，不落库、不写表格。
+  // 链接是长期凭据（持有即可无 token 下载），所以只渲染在当前页面，不写 localStorage、不进 URL。
+  (function () {
+    const btn = document.querySelector('.artifact-link-btn');
+    if (!btn) return;
+    const box = document.querySelector('.artifact-link-result');
+    const empty = document.querySelector('.artifact-link-empty');
+
+    function row(name, node) {
+      const tr = document.createElement('tr');
+      const th = document.createElement('td');
+      th.className = 'field-cell__name';
+      th.textContent = name;
+      const td = document.createElement('td');
+      td.className = 'field-cell';
+      td.append(node);
+      tr.append(th, td);
+      return tr;
+    }
+
+    function text(value) {
+      const span = document.createElement('span');
+      span.textContent = value == null || value === '' ? '—' : String(value);
+      return span;
+    }
+
+    function code(value) {
+      const el = document.createElement('code');
+      el.className = 'hash-value';
+      el.textContent = value == null || value === '' ? '—' : String(value);
+      return el;
+    }
+
+    function formatSize(bytes) {
+      if (typeof bytes !== 'number' || !isFinite(bytes)) return '—';
+      if (bytes < 1024) return `${bytes} bytes`;
+      if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+      return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
+    }
+
+    function render(data) {
+      box.textContent = '';
+      const table = document.createElement('table');
+      table.className = 'sheet-table';
+
+      const url = typeof data.url === 'string' ? data.url : '';
+      const wrap = document.createElement('div');
+      if (/^https?:\/\//i.test(url)) {
+        const a = document.createElement('a');
+        a.href = url;
+        a.target = '_blank';
+        a.rel = 'noreferrer noopener';
+        a.textContent = url;
+        wrap.append(a);
+      } else {
+        wrap.append(text(url));
+      }
+      const input = document.createElement('input');
+      input.className = 'artifact-link-url';
+      input.type = 'text';
+      input.readOnly = true;
+      input.value = url;
+      input.addEventListener('focus', () => input.select());
+      wrap.append(input);
+
+      table.append(
+        row('下载链接', wrap),
+        row('文件名', text(data.filename)),
+        row('大小', text(formatSize(data.size))),
+        row('sha256', code(data.sha256)),
+        row('构建时间 (UTC)', text(data.modified_at)),
+      );
+      box.append(table);
+      box.hidden = false;
+      if (empty) empty.hidden = true;
+    }
+
+    btn.addEventListener('click', async (ev) => {
+      ev.preventDefault();
+      const pid = btn.dataset.projectId;
+      if (!pid || btn.disabled) return;
+      btn.disabled = true;
+      const original = btn.textContent;
+      btn.textContent = '⏳ 获取中…';
+      try {
+        const r = await fetch(`/api/projects/${encodeURIComponent(pid)}/artifact-link?type=aab`, {
+          method: 'POST',
+          headers: { 'Accept': 'application/json' },
+        });
+        const data = await r.json().catch(() => ({}));
+        if (!r.ok) {
+          box.hidden = true;
+          if (empty) {
+            empty.hidden = false;
+            empty.textContent = `获取失败：${data.detail || r.statusText}`;
+          }
+          return;
+        }
+        render(data);
+      } catch (e) {
+        box.hidden = true;
+        if (empty) {
+          empty.hidden = false;
+          empty.textContent = `网络错误：${e.message}`;
+        }
+      } finally {
+        btn.disabled = false;
+        btn.textContent = original;
+      }
     });
   })();
 </script>

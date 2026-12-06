@@ -8,7 +8,7 @@ from datetime import datetime, timezone
 from typing import Optional
 from urllib.parse import unquote
 
-from fastapi import APIRouter, File, Form, HTTPException, Request, UploadFile
+from fastapi import APIRouter, File, Form, HTTPException, Query, Request, UploadFile
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
@@ -460,6 +460,74 @@ async def post_refresh_hash(request: Request, project_id: str):
         log.exception("unexpected error in refresh-hash (project=%s)", project_id)
         store.upsert_gp_packer_hash(project_id, last_error=f"unexpected: {e}")
         raise HTTPException(status_code=500, detail=f"refresh-hash failed: {e}")
+
+
+_ARTIFACT_TYPES = ("aab", "apk")
+
+
+@router.post("/projects/{project_id}/artifact-link")
+async def post_artifact_link(
+    request: Request,
+    project_id: str,
+    artifact_type: str = Query(default="aab", alias="type"),
+):
+    """向 gp-packer-server 要一条产物公开下载链接。**不落库、不写表格。**
+
+    链接由 gp-packer 的 public-link 现场签发：不过期、跨重建稳定（签名只覆盖 appid 与
+    文件类型），所以既不需要缓存，也不需要"过期后重新获取"。自动化跑之前调同一个接口
+    即可，顺便拿到 filename / size / sha256 供下载后校验。
+
+    链接本身是凭据（持有即可无 token 下载），所以只放进响应体，绝不写日志、写表或写库。
+
+    错误：
+    - 400  type 不是 apk/aab
+    - 503  gp-packer 未配置
+    - 403  token 没有覆盖该 appid 的 files 授权（public-link 要 files grant，不是 keys）
+    - 404  该 appid 没有这个类型的构建
+    - 429  gp-packer 限流（60 次/分钟，按 token 计）
+    - 502  token 无效/已吊销/已过期，或其它 gp-packer 错误
+    """
+    client = getattr(request.app.state, "gp_packer_client", None)
+    if client is None:
+        raise HTTPException(status_code=503, detail="gp-packer-server not configured")
+
+    kind = (artifact_type or "").strip().lower()
+    if kind not in _ARTIFACT_TYPES:
+        raise HTTPException(status_code=400, detail="type must be aab or apk")
+
+    try:
+        link = await client.get_public_link(project_id, type_=kind)
+    except HTTPException:
+        raise
+    except Exception as e:  # noqa: BLE001
+        from src.gp_packer import (
+            GpPackerAuthError,
+            GpPackerError,
+            GpPackerNotFound,
+            GpPackerRateLimited,
+        )
+
+        if isinstance(e, GpPackerNotFound):
+            raise HTTPException(
+                status_code=404,
+                detail=f"gp-packer 上没有该 appid 的 {kind} 构建：{e.detail or e}",
+            )
+        if isinstance(e, GpPackerAuthError):
+            if e.status == 403:
+                raise HTTPException(
+                    status_code=403,
+                    detail="gp-packer token 没有覆盖该 appid 的 files 授权"
+                           "（public-link 需要 files grant，不是 keys）",
+                )
+            raise HTTPException(status_code=502, detail=f"gp-packer token 不可用：{e.detail or e}")
+        if isinstance(e, GpPackerRateLimited):
+            raise HTTPException(status_code=429, detail="gp-packer rate limit exceeded")
+        if isinstance(e, GpPackerError):
+            raise HTTPException(status_code=502, detail=f"gp-packer error: {e}")
+        log.exception("unexpected error in artifact-link (project=%s)", project_id)
+        raise HTTPException(status_code=500, detail="artifact-link failed")
+
+    return {"project_id": project_id, **link}
 
 
 @router.get("/statuses")
