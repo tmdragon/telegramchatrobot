@@ -20,8 +20,9 @@ if TYPE_CHECKING:
 
 
 # spec §5.3：唯一不可编辑字段 = project_id（在子表中）；status 与 project_name 可改
-# vps_info 含远程访问凭据，同样锁定，且值不在 UI/API 明文出现。
-LOCKED_RECOGNIZED_AS: frozenset[str] = frozenset({"project_id", "vps_info"})
+LOCKED_RECOGNIZED_AS: frozenset[str] = frozenset({"project_id"})
+# 装的是远程访问凭据的列：值不渲染、不进接口响应；可编辑，但编辑时按需取原值。
+SECRET_RECOGNIZED_AS: frozenset[str] = frozenset({"vps_info"})
 
 
 @dataclass

@@ -15,7 +15,7 @@ from pydantic import BaseModel
 from src.models.project import Mapping as MappingModel
 from src.models.status import normalize as normalize_status
 from src.sheets.repo import WriteVerificationError
-from src.web.cache import LOCKED_RECOGNIZED_AS
+from src.web.cache import LOCKED_RECOGNIZED_AS, SECRET_RECOGNIZED_AS
 from src.web.rename import RenameConflict, RenameError, rename_project
 
 log = logging.getLogger(__name__)
@@ -534,7 +534,7 @@ async def get_project_detail(request: Request, project_id: str):
     if p is None:
         raise HTTPException(status_code=404, detail=f"project {project_id} not found")
 
-    from src.web.cache import LOCKED_RECOGNIZED_AS
+    from src.web.cache import LOCKED_RECOGNIZED_AS, SECRET_RECOGNIZED_AS
 
     def field_payload(field, sheet_view):
         # field_id 格式: {spreadsheet_id}::{sheet_name}::{row}::{col}
@@ -543,7 +543,8 @@ async def get_project_detail(request: Request, project_id: str):
         fid = f"{sheet_view.spreadsheet_id}::{sheet_view.sheet_name}::{field.row_index}::{field.column_index}"
         editable = (field.recognized_as or "") not in LOCKED_RECOGNIZED_AS
         # vps_info 装的是远程访问凭据：只回"是否已配置"，绝不回原值。
-        if field.recognized_as == "vps_info":
+        is_secret = field.recognized_as in SECRET_RECOGNIZED_AS
+        if is_secret:
             value = "已配置" if str(field.value or "").strip() else "未配置"
         else:
             value = field.value
@@ -553,6 +554,7 @@ async def get_project_detail(request: Request, project_id: str):
             "value": value,
             "recognized_as": field.recognized_as,
             "editable": editable,
+            "secret": is_secret,
         }
 
     last = cache.last_refresh_at()
@@ -601,6 +603,55 @@ async def post_check_store(request: Request, project_id: str):
     return result
 
 
+def _decode_field_id(field_id: str) -> tuple[str, str, int, int]:
+    """field_id → (spreadsheet_name, sheet_name, row, col)；格式不对抛 400。"""
+    try:
+        decoded = unquote(field_id)
+        parts = decoded.split("::", 3)
+        if len(parts) != 4:
+            raise ValueError("invalid field_id segments")
+        spreadsheet_name, sheet_name, row_s, col_s = parts
+        return spreadsheet_name, sheet_name, int(row_s), int(col_s)
+    except Exception:
+        raise HTTPException(status_code=400, detail="invalid field_id encoding")
+
+
+def _locate_field(project, sheet_name: str, row: int, col: int):
+    for sv in project.sheets:
+        if sv.sheet_name != sheet_name:
+            continue
+        for f in sv.fields:
+            if f.row_index == row and f.column_index == col:
+                return f
+    return None
+
+
+def _mask_if_secret(field, value):
+    """敏感字段一律只回"是否已配置"，写入路径的响应也一样。"""
+    if field is not None and field.recognized_as in SECRET_RECOGNIZED_AS:
+        return "已配置" if str(value or "").strip() else "未配置"
+    return value
+
+
+@router.get("/projects/{project_id}/fields/{field_id}/raw")
+async def get_field_raw(request: Request, project_id: str, field_id: str):
+    """按需返回敏感字段的原值。默认屏蔽，只有页面点了"显示/编辑"才调这个接口。"""
+    app = request.app
+    cache = app.state.cache
+    if cache is None or cache.empty():
+        raise HTTPException(status_code=503, detail="cache empty")
+    p = cache.get(project_id)
+    if p is None:
+        raise HTTPException(status_code=404, detail=f"project {project_id} not found")
+    _, sheet_name, row, col = _decode_field_id(field_id)
+    field = _locate_field(p, sheet_name, row, col)
+    if field is None:
+        raise HTTPException(status_code=404, detail="field not in current snapshot")
+    if field.recognized_as not in SECRET_RECOGNIZED_AS:
+        raise HTTPException(status_code=400, detail="field is not a secret field")
+    return {"field_id": field_id, "name": field.name, "value": field.value}
+
+
 @router.put("/projects/{project_id}/fields/{field_id}")
 async def put_field(request: Request, project_id: str, field_id: str, body: FieldEditBody):
     """字段编辑流程：decode field_id → 校验 → asyncio.to_thread(update_cell) → 更新 cache。
@@ -620,33 +671,14 @@ async def put_field(request: Request, project_id: str, field_id: str, body: Fiel
     if p is None:
         raise HTTPException(status_code=404, detail=f"project {project_id} not found")
 
-    # field_id 解码
-    try:
-        decoded = unquote(field_id)
-        parts = decoded.split("::", 3)
-        if len(parts) != 4:
-            raise ValueError("invalid field_id segments")
-        spreadsheet_name, sheet_name, row_s, col_s = parts
-        row = int(row_s)
-        col = int(col_s)
-    except Exception:
-        raise HTTPException(status_code=400, detail="invalid field_id encoding")
+    spreadsheet_name, sheet_name, row, col = _decode_field_id(field_id)
 
     new_value = (body.new_value or "").strip()
     if not new_value:
         raise HTTPException(status_code=400, detail="new_value is empty")
 
     # 在当前快照中定位 field
-    target_field = None
-    for sv in p.sheets:
-        if sv.sheet_name != sheet_name:
-            continue
-        for f in sv.fields:
-            if f.row_index == row and f.column_index == col:
-                target_field = f
-                break
-        if target_field:
-            break
+    target_field = _locate_field(p, sheet_name, row, col)
     if target_field is None:
         raise HTTPException(status_code=404, detail="field not in current snapshot")
 
@@ -664,12 +696,12 @@ async def put_field(request: Request, project_id: str, field_id: str, body: Fiel
             sheet_repo.update_cell, spreadsheet_name, sheet_name, row, col, new_value,
         )
     except WriteVerificationError as e:
-        # 409 回滚：返回原值让 UI 还原
+        # 409 回滚：返回原值让 UI 还原（敏感字段只回屏蔽后的状态）
         return JSONResponse(
             status_code=409,
             content={
                 "detail": str(e),
-                "original_value": original_value,
+                "original_value": _mask_if_secret(target_field, original_value),
                 "field_id": field_id,
             },
         )
@@ -722,7 +754,7 @@ async def put_field(request: Request, project_id: str, field_id: str, body: Fiel
 
     return {
         "field_id": field_id,
-        "value": verified,
+        "value": _mask_if_secret(target_field, verified),
         "updated_at": datetime.now(timezone.utc).isoformat(),
         "status_changed": status_changed,
         "new_status_code": new_status_code.value if new_status_code else None,

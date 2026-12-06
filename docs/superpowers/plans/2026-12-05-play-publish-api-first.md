@@ -169,8 +169,10 @@
 
 - `src/sheets/parser.py`、`src/sheets/repo.py`：新增 `VPS_INFO_CANDIDATES`（`VPS虚拟机信息` / `VPS信息` / `vps_info` 等），识别为 `recognized_as="vps_info"`。
 - `src/web/routes/pages.py`：冷启动 `_hydrate_from_store` 同样识别 `vps_info`。**这是必须的一步**：屏蔽和锁定都挂在 `recognized_as` 上，冷启动不认就会让凭据在重启后明文出现在页面和接口里（已用探针复现，并补了回归测试）。
-- `src/web/cache.py`：`LOCKED_RECOGNIZED_AS` 加入 `vps_info`，该列不可编辑。
-- `src/web/routes/api.py`、`src/web/templates/partials/_field_row.html`：该列的值只回"已配置 / 未配置"，原值不进接口响应、不进 DOM 属性。
+- `src/web/cache.py`：`SECRET_RECOGNIZED_AS = {"vps_info"}`，该列的值不渲染、不进接口响应；**可编辑**（不在 `LOCKED_RECOGNIZED_AS` 里，锁定集合只挡 `project_id`）。
+- `src/web/routes/api.py`、`src/web/templates/partials/_field_row.html`：该列的值只回"已配置 / 未配置"，原值不进接口响应、不进 DOM 属性（`data-original` 留空）。
+- `src/web/routes/api.py`：新增 `GET /api/projects/{id}/fields/{field_id}/raw`——只对敏感字段返回原值，供页面"显示/编辑"按需取用；写入路径（200 与 409）的响应同样屏蔽。
+- `src/web/static/js/inline-edit.js`：敏感单元格点开时先调上面的接口取原值，存进 textarea；保存成功或失败后显示都回到"已配置 / 未配置"，原值不留在 DOM 里。
 - `src/web/review_workflow.py`：`configure_vps` 抛 410；`start_task` 要求项目恰好有一个已配置的 `vps_info` 字段，`vps_id` 由 `项目:列名:列号` 派生（不含行号，避免表内插行让历史任务引用失效）；写入 `review_vps` 的记录 `host` 留空，凭据不复制进该表。
 - `src/web/routes/review.py`：`POST /api/review/vps` 返回 410；`_vps_json` 不再返回 `host`。
 - `src/web/templates/review_workflow.html`：删除 VPS 表单，只显示是否已配置。

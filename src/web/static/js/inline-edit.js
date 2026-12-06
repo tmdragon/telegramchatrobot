@@ -6,7 +6,7 @@
 // 状态列(recognized_as="status")特殊处理:点编辑时渲染 <select> 而不是 <input>,
 // 选项来自 GET /api/statuses(见 status-select.js)。
 
-import { putJson, ApiError } from "./api.js";
+import { getJson, putJson, ApiError } from "./api.js";
 import { errors } from "./status-bar.js";
 import { buildStatusSelect, loadStatusOptions } from "./status-select.js";
 
@@ -16,6 +16,8 @@ const ORIGINAL_KEY = "data-original";
 const SELECTOR_EDITABLE = ".field-cell[data-editable]";
 const SELECTOR_SECTION = ".sheet-section";
 const STATUS_RECOGNIZED = "status";
+const MASKED_CONFIGURED = "已配置";
+const MASKED_EMPTY = "未配置";
 
 function _encodeFieldId(raw) {
   // 服务端期望 {spreadsheet_name}::{sheet_name}::{row}::{col}
@@ -30,6 +32,15 @@ function _isStatusCell(cell) {
   return cell.dataset.recognizedAs === STATUS_RECOGNIZED;
 }
 
+function _isSecretCell(cell) {
+  // 敏感字段（vps_info）：显示一律是"已配置/未配置"，原值只在编辑时按需取。
+  return cell.dataset.secret === "true";
+}
+
+function _projectId() {
+  return document.querySelector("[data-project-id]")?.dataset.projectId;
+}
+
 function _newValueFromCell(cell) {
   // 优先取 select/input/textarea,否则 fallback 到 display 文本
   const editable = cell.querySelector(".field-cell__select, .field-cell__input, .field-cell__textarea");
@@ -42,30 +53,33 @@ async function _commit(cell) {
   const tr = cell.closest(".sheet-row");
   if (!tr) return;
   const fieldId = tr.dataset.fieldId;
-  const projectId = document.querySelector("[data-project-id]")?.dataset.projectId;
+  const projectId = _projectId();
   if (!fieldId || !projectId) return;
 
+  const isSecret = _isSecretCell(cell);
+  const maskedText = cell.dataset.maskedText || "";
   const newValue = _newValueFromCell(cell);
   const originalValue = tr.getAttribute(ORIGINAL_KEY) || "";
 
-  // 乐观更新
+  // 乐观更新：敏感字段只回屏蔽后的状态，原值不进 DOM。
   cell.classList.remove("field-cell--editing");
   const display = cell.querySelector(".field-cell__display");
   if (display) {
-    display.textContent = newValue;
+    display.textContent = isSecret ? (newValue ? MASKED_CONFIGURED : MASKED_EMPTY) : newValue;
     display.style.display = "";
   }
   cell.querySelectorAll(".field-cell__select, .field-cell__input, .field-cell__textarea").forEach((n) => n.remove());
   cell.querySelectorAll(".field-cell__actions").forEach((n) => n.remove());
-  tr.setAttribute(ORIGINAL_KEY, newValue);
+  tr.setAttribute(ORIGINAL_KEY, isSecret ? "" : newValue);
 
   try {
     await putJson(`/api/projects/${encodeURIComponent(projectId)}/fields/${_encodeFieldId(fieldId)}`, { new_value: newValue });
     cell.classList.remove("field-cell--error");
   } catch (e) {
+    const restore = isSecret ? maskedText : originalValue;
     if (e instanceof ApiError && e.status === 409) {
-      if (display) display.textContent = originalValue;
-      tr.setAttribute(ORIGINAL_KEY, originalValue);
+      if (display) display.textContent = restore;
+      tr.setAttribute(ORIGINAL_KEY, isSecret ? "" : originalValue);
       cell.classList.add("field-cell--error");
       cell.title = `WriteVerificationError: ${e.detail || ""}`;
       errors.bump(`field edit failed: ${e.detail || e.message}`);
@@ -73,12 +87,14 @@ async function _commit(cell) {
       cell.classList.add("field-cell--error");
       cell.title = `Locked / invalid: ${e.detail || ""}`;
       errors.bump(`field edit rejected: ${e.detail || e.message}`);
-      if (display) display.textContent = originalValue;
+      if (display) display.textContent = restore;
+      tr.setAttribute(ORIGINAL_KEY, isSecret ? "" : originalValue);
     } else {
       cell.classList.add("field-cell--error");
       cell.title = `Error: ${e.message}`;
       errors.bump(`field edit error: ${e.message}`);
-      if (display) display.textContent = originalValue;
+      if (display) display.textContent = restore;
+      tr.setAttribute(ORIGINAL_KEY, isSecret ? "" : originalValue);
     }
   }
 }
@@ -127,26 +143,52 @@ async function _enterEdit(cell) {
 
   cell.classList.add("field-cell--editing");
   const display = cell.querySelector(".field-cell__display");
-  const currentText = display ? display.textContent : "";
+  const maskedText = display ? display.textContent : "";
   if (display) display.style.display = "none";
+
+  const tr = cell.closest(".sheet-row");
+  const fieldId = tr ? tr.dataset.fieldId : null;
+  const projectId = _projectId();
+  const isSecret = _isSecretCell(cell);
+  let initialText = maskedText;
+
+  if (isSecret) {
+    // 敏感字段：原值不在页面里，点开才去后端取；取不到就不进编辑态。
+    cell.dataset.maskedText = maskedText;
+    cell.classList.add("field-cell--loading");
+    try {
+      const raw = await getJson(
+        `/api/projects/${encodeURIComponent(projectId)}/fields/${_encodeFieldId(fieldId)}/raw`,
+      );
+      initialText = raw && typeof raw.value === "string" ? raw.value : "";
+    } catch (e) {
+      cell.classList.remove("field-cell--editing", "field-cell--loading");
+      if (display) display.style.display = "";
+      cell.classList.add("field-cell--error");
+      cell.title = `无法读取原值：${e.detail || e.message}`;
+      errors.bump(`reveal failed: ${e.detail || e.message}`);
+      return;
+    }
+    cell.classList.remove("field-cell--loading");
+  }
 
   let editable;
   if (_isStatusCell(cell)) {
     // 状态列:渲染下拉框(选项来自 status-select.js)
     await loadStatusOptions();
-    editable = buildStatusSelect(currentText);
-  } else if (currentText.length > 80) {
+    editable = buildStatusSelect(initialText);
+  } else if (isSecret || initialText.length > 80) {
     // 长内容(URL、长字符串)用 textarea,方便查看全部 + 选择部分内容复制
     editable = document.createElement("textarea");
-    editable.value = currentText;
+    editable.value = initialText;
     editable.className = "field-cell__textarea";
-    editable.rows = Math.min(8, Math.max(3, Math.ceil(currentText.length / 60)));
+    editable.rows = Math.min(8, Math.max(3, Math.ceil(initialText.length / 60)));
     editable.spellcheck = false;
   } else {
     // 其他列:文本输入框
     editable = document.createElement("input");
     editable.type = "text";
-    editable.value = currentText;
+    editable.value = initialText;
     editable.className = "field-cell__input";
   }
 

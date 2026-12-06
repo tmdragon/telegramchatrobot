@@ -1,9 +1,9 @@
-"""vps_info 凭据屏蔽：识别、冷启动、接口、模板、写入锁定。
+"""vps_info 凭据屏蔽与按需显示：识别、冷启动、接口、模板、写入。
 
 VPS 列的值可能包含 URL、密码和 key。它必须：
 1. 被 SheetRepo 和冷启动 hydrate 两条路径都识别为 vps_info；
 2. 在项目详情接口和页面上只显示"已配置/未配置"，不出现原值；
-3. 不可编辑。
+3. 可以编辑，但原值只在点了"显示/编辑"时由专用接口按需返回，写入响应同样不回原值。
 """
 from __future__ import annotations
 
@@ -16,13 +16,16 @@ from fastapi.testclient import TestClient
 from src.models.project import Field, Project, SheetView
 from src.models.status import StatusCode
 from src.sheets.parser import VPS_INFO_CANDIDATES, HeaderDetector
+from src.sheets.repo import WriteVerificationError
 from src.store.db import Store
 from src.web.app import create_app
-from src.web.cache import LOCKED_RECOGNIZED_AS, ProjectCache
+from src.web.cache import LOCKED_RECOGNIZED_AS, SECRET_RECOGNIZED_AS, ProjectCache
 from src.web.routes.pages import _hydrate_from_store
 
 SECRET = "https://host.invalid/remote?key=SECRET password=SECRET"
 NOW = datetime(2026, 12, 6, 12, 0, tzinfo=timezone.utc)
+VPS_FIELD_ID = "ss1::项目主表::2::2"
+PID_FIELD_ID = "ss1::项目主表::2::1"
 
 
 def _app():
@@ -30,10 +33,11 @@ def _app():
     cfg.ui_bind = "127.0.0.1"
     cfg.ui_port = 8765
     cfg.spreadsheets = []
-    app = create_app(cfg, MagicMock(), MagicMock(), MagicMock(), bot_service=None)
+    sheet_repo = MagicMock()
+    app = create_app(cfg, MagicMock(), sheet_repo, MagicMock(), bot_service=None)
     cache = ProjectCache()
     app.state.cache = cache
-    return TestClient(app), cache
+    return TestClient(app), cache, sheet_repo
 
 
 def _project(value: str = SECRET) -> Project:
@@ -62,8 +66,10 @@ def test_vps_candidates_are_declared_and_detected():
     assert detector.find_column(VPS_INFO_CANDIDATES) == 2
 
 
-def test_vps_info_is_locked():
-    assert "vps_info" in LOCKED_RECOGNIZED_AS
+def test_vps_info_is_secret_but_editable():
+    assert "vps_info" in SECRET_RECOGNIZED_AS
+    # 可编辑：不再属于锁定集合（锁定集合只挡 project_id）。
+    assert "vps_info" not in LOCKED_RECOGNIZED_AS
 
 
 def test_cold_start_hydrate_recognises_vps_info(tmp_path):
@@ -90,7 +96,7 @@ def test_cold_start_hydrate_recognises_vps_info(tmp_path):
 
 
 def test_project_detail_api_never_returns_the_vps_value():
-    client, cache = _app()
+    client, cache, _ = _app()
     cache.replace([_project()])
 
     response = client.get("/api/projects/PRJ-001")
@@ -101,11 +107,12 @@ def test_project_detail_api_never_returns_the_vps_value():
     fields = response.json()["project"]["sheets"][0]["fields"]
     vps = next(f for f in fields if f["recognized_as"] == "vps_info")
     assert vps["value"] == "已配置"
-    assert vps["editable"] is False
+    assert vps["secret"] is True
+    assert vps["editable"] is True
 
 
 def test_project_detail_api_reports_an_empty_vps_column_as_not_configured():
-    client, cache = _app()
+    client, cache, _ = _app()
     cache.replace([_project("   ")])
 
     fields = client.get("/api/projects/PRJ-001").json()["project"]["sheets"][0]["fields"]
@@ -114,7 +121,7 @@ def test_project_detail_api_reports_an_empty_vps_column_as_not_configured():
 
 
 def test_project_page_does_not_render_the_vps_value():
-    client, cache = _app()
+    client, cache, _ = _app()
     cache.replace([_project()])
 
     page = client.get("/project/PRJ-001")
@@ -122,15 +129,71 @@ def test_project_page_does_not_render_the_vps_value():
     assert page.status_code == 200
     assert SECRET not in page.text
     assert "SECRET" not in page.text
+    # 页面标记它是敏感字段，编辑时才去后端取原值。
+    assert 'data-secret="true"' in page.text
 
 
-def test_vps_field_cannot_be_edited():
-    client, cache = _app()
+def test_raw_endpoint_returns_the_value_only_for_secret_fields():
+    client, cache, _ = _app()
     cache.replace([_project()])
-    field_id = "ss1::项目主表::2::2"
 
-    response = client.put(f"/api/projects/PRJ-001/fields/{field_id}", json={"new_value": "hacked"})
+    revealed = client.get(f"/api/projects/PRJ-001/fields/{VPS_FIELD_ID}/raw")
+    assert revealed.status_code == 200
+    assert revealed.json()["value"] == SECRET
+
+    not_secret = client.get(f"/api/projects/PRJ-001/fields/{PID_FIELD_ID}/raw")
+    assert not_secret.status_code == 400
+    assert "SECRET" not in not_secret.text
+
+    missing = client.get("/api/projects/PRJ-001/fields/ss1::项目主表::9::9/raw")
+    assert missing.status_code == 404
+
+    unknown_project = client.get(f"/api/projects/PRJ-NOPE/fields/{VPS_FIELD_ID}/raw")
+    assert unknown_project.status_code == 404
+
+
+def test_vps_field_can_be_edited_and_the_response_stays_masked():
+    client, cache, sheet_repo = _app()
+    cache.replace([_project()])
+    sheet_repo.update_cell.return_value = "https://new.invalid/remote?key=NEW"
+
+    response = client.put(
+        f"/api/projects/PRJ-001/fields/{VPS_FIELD_ID}",
+        json={"new_value": "https://new.invalid/remote?key=NEW"},
+    )
+
+    assert response.status_code == 200
+    assert response.json()["value"] == "已配置"
+    assert "NEW" not in response.text
+    assert "SECRET" not in response.text
+    # 真的写到了 Sheet：列名、行号、列号、新值都传给了 update_cell。
+    sheet_repo.update_cell.assert_called_once_with(
+        "ss1", "项目主表", 2, 2, "https://new.invalid/remote?key=NEW"
+    )
+
+
+def test_failed_vps_write_returns_a_masked_original_value():
+    client, cache, sheet_repo = _app()
+    cache.replace([_project()])
+    sheet_repo.update_cell.side_effect = WriteVerificationError("write verification failed")
+
+    response = client.put(
+        f"/api/projects/PRJ-001/fields/{VPS_FIELD_ID}",
+        json={"new_value": "https://new.invalid/remote?key=NEW"},
+    )
+
+    assert response.status_code == 409
+    assert response.json()["original_value"] == "已配置"
+    assert "SECRET" not in response.text
+
+
+def test_project_id_stays_locked():
+    client, cache, _ = _app()
+    cache.replace([_project()])
+
+    response = client.put(
+        f"/api/projects/PRJ-001/fields/{PID_FIELD_ID}", json={"new_value": "PRJ-999"}
+    )
 
     assert response.status_code == 400
     assert "locked" in response.json()["detail"]
-    assert "hacked" not in response.text
