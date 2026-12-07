@@ -75,6 +75,9 @@ def build_app(db_path: Path):
                 package_name="com.gggame.puzzle", adjust_key="tk_zzz999"),
     ])
     app.state.cache = cache
+    # 管理员群(内部管理群)——匹配不到项目 / AD 冲突时告警到这里
+    app.state.admin_broadcast_chats = ["-100ADMIN01"]
+    app.state.admin_chat_id = 111
 
     mapping_repo = MagicMock()
     mapping_repo.load_all = MagicMock(return_value=[
@@ -154,6 +157,14 @@ def main() -> int:
                          "apk_url": "https://cdn.example.com/puzzle.apk"},
                    headers=headers, timeout=10)
     results["按包名匹配"] = (r.status_code, r.json())
+
+    # 7) AD 冲突 → 不发客户群，只告警管理员群
+    r = httpx.post(f"{base}/api/v1/notify/project",
+                   json={"project_id": "WW-001",
+                         "apk_url": "https://cdn.example.com/app.apk",
+                         "ad_info": "wrong_ad_key"},
+                   headers=headers, timeout=10)
+    results["AD 冲突(不发客户群)"] = (r.status_code, r.json())
 
     server.should_exit = True
     thread.join(timeout=10)

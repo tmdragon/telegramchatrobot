@@ -48,7 +48,7 @@ POST /api/v1/notify/project?key=<KEY>   # 兜底(简单脚本)
 | `apk_url` | string | **是** | APK 下载地址。原样出现在群里。表里没有这一列，只能由调用方给 |
 | `project_id` | string | 二选一 | 项目编号，如 `WW-001`。trim + 忽略大小写 |
 | `package_name` | string | 二选一 | 包名，如 `com.gggame.towerup`。trim + 忽略大小写 |
-| `ad_info` | string | 否 | 广告信息。不传则取表里的 `ADJUST KEY` 列；传了以调用方为准 |
+| `ad_info` | string | 否 | 广告信息。**不传则取表里的 `ADJUST KEY`；传了但与表里的不一致 = AD 冲突，不发客户群、只告警管理员群**（见 §5.2） |
 | `machine_configured` | bool | 否 | 机器是否配置完成。不传显示 `— 未知` |
 | `notify_id` | string | 否 | 调用方幂等键。用于重复投递去重（见 §6） |
 | `note` | string | 否 | 附言，追加到消息末尾 |
@@ -56,6 +56,7 @@ POST /api/v1/notify/project?key=<KEY>   # 兜底(简单脚本)
 - `project_id` 和 `package_name` **至少给一个**，两个都给也可以（会做一致性校验）。
 - `apk_url` 传空字符串或纯空格 → `400 apk_url is required`。
 - `machine_configured` 只接受 JSON 布尔 `true` / `false`；传字符串 `"true"` 会被 pydantic 拒绝（`422`）。
+- `ad_info` 与后台 `ADJUST KEY` 冲突时，**不会发客户群**，只告警管理员群 —— 详见 [§5.2](#52-ad-信息冲突的判定与处理)。
 
 ### 请求示例
 
@@ -96,6 +97,44 @@ POST /api/v1/notify/project?key=<KEY>   # 兜底(简单脚本)
 - 一个项目关联多个客户群时，**每个群发一条**（`chat_ids` 数组里能看到全部）。
 - 该项目没有任何启用的客户群 → `404 no enabled customer group mapped for project <编号>`。这时消息**不会**被发到任何地方。
 - 消息用 Telegram MarkdownV2 发送（跟系统其它播报一致）。
+
+### 5.1 管理员群告警
+
+有两种情况**不发客户群**，改为往**管理员群**（`scheduler.yaml` 的 `admin_broadcast_chats` 内部管理群；没配时回退到管理员私聊 `admin_chat_id`）发一条告警：
+
+| 情况 | HTTP | 告警内容 |
+|---|---|---|
+| **匹配不到项目** | `404` | 「通知未匹配到项目」+ 编号/包名/APK 地址，提示人工核对项目列表 |
+| **AD 信息冲突** | `409` | 「通知 AD 信息冲突 — 未发送客户群」+ 后台 AD 值 + 调用方传的值，提示技术排查 |
+
+告警本身也走去重（同一条通知反复重试不会把管理群刷屏）。告警发送失败不影响接口本身的错误码 —— 调用方仍然能从 404 / 409 得知消息没落地。
+
+## 5.2 AD 信息冲突的判定与处理
+
+**判定**：调用方传了 `ad_info`，且它与后台项目表里的 `ADJUST KEY` **不一致**（两边都非空且字符串不相等）就是冲突。
+
+- 表里没有 `ADJUST KEY`（值为空）→ 不算冲突，用调用方传的值。
+- 调用方没传 `ad_info` → 不算冲突，用表里的值。
+
+**处理**（用户已拍板）：
+
+1. **以后台为准** —— 后台表里的 `ADJUST KEY` 是权威值。
+2. **不发送客户群** —— 这条通知不会出现在任何客户群里。
+3. **只发管理员群** —— 告知技术排查调用方为什么传了不一样的 AD。
+
+响应 `409`：
+
+```json
+{
+  "detail": {
+    "message": "ad_info conflict: not sent to customer groups",
+    "project_id": "WW-001",
+    "sheet_ad_info": "tk_abc123",
+    "request_ad_info": "wrong_ad_key",
+    "admin_alerted": true
+  }
+}
+```
 
 ## 6. 重复通知处理
 
@@ -149,16 +188,17 @@ POST /api/v1/notify/project?key=<KEY>   # 兜底(简单脚本)
 | `400` | `one of project_id or package_name is required` | 两个标识都没传，补一个 |
 | `401` | `missing api key` | 没带 KEY |
 | `401` | `invalid api key` | KEY 错了 |
-| `404` | `project not found` | 项目列表里没这个编号/包名，核对后重发 |
+| `404` | `{message: "project not found", admin_alerted: bool}` | 项目列表里没这个编号/包名。**已告警管理员群**，人工核对后重发 |
 | `404` | `no enabled customer group mapped for project <编号>` | 项目匹配到了，但没配客户群 —— 需要管理员在「项目群映射」里加一行 |
 | `409` | `{message: "ambiguous project", candidates: [...]}` | 匹配到多个项目，用候选里的完整编号重发 |
 | `409` | `{message: "project_id and package_name point to different projects", candidates: [...]}` | 两个标识指向不同项目，数据不一致，人工核对 |
+| `409` | `{message: "ad_info conflict: not sent to customer groups", sheet_ad_info, request_ad_info, admin_alerted}` | AD 信息与后台不一致。**未发客户群，已告警管理员群**，技术排查后再重发（见 §5.2） |
 | `422` | pydantic 校验详情 | 字段类型不对（如 `machine_configured` 传了字符串） |
 | `502` | `mapping load failed: ...` / `{message: "telegram send failed", sent, failed, errors}` | 读映射表或发 Telegram 失败，可重试 |
 | `503` | `Telegram bot not configured` | 机器人没起来（token 没配或启动失败） |
 | `503` | `cache not ready` | 项目缓存还没加载好，稍后重试 |
 
-**404 / 409 都不会发消息**，只报错。
+**404 / 409 都不会把消息发到客户群**，只报错（其中匹配不到项目、AD 冲突两种还会额外告警管理员群）。
 
 ## 8. 消息模板
 
@@ -181,12 +221,40 @@ POST /api/v1/notify/project?key=<KEY>   # 兜底(简单脚本)
 | 编号 / 项目名 | 项目列表（表里的 `项目编号` / `项目名` 列） |
 | 包名 | 项目列表（`包名` 列） |
 | APK 下载地址 | **请求的 `apk_url`**（表里没有这一列） |
-| AD 信息 | 请求的 `ad_info`，没传则取表里的 `ADJUST KEY` 列 |
+| AD 信息 | 请求的 `ad_info`，没传则取表里的 `ADJUST KEY` 列（冲突时不发客户群，见 §5.2） |
 | 机器配置 | 请求的 `machine_configured`（表里没有这一列） |
 | 备注 | 请求的 `note`（可选） |
 | 落款时间 | 服务端本地时间（`display_timezone` 配置，默认 UTC） |
 
 取值缺省：项目名 → `（未命名）`；包名 / APK 地址 / AD 信息 → `—`；机器配置 → `— 未知`。
+
+### 8.1 管理员群告警模板
+
+匹配不到项目时：
+
+```
+⚠️ *通知未匹配到项目*
+▸ 项目编号：`ZZZ-999`
+▸ 包名：`—`
+▸ APK 下载地址：`https://x/y.apk`
+
+该通知没有发到任何客户群 —— 请检查项目编号/包名是否与后台项目列表一致。
+
+— `12-07 15:06` 通知接口
+```
+
+AD 信息冲突时：
+
+```
+⚠️ *通知 AD 信息冲突 — 未发送客户群*
+▸ 项目：`WW-001` 塔防
+▸ 后台 AD 信息：`tk_abc123`
+▸ 调用方传入：`wrong_ad_key`
+
+以后台为准，本条通知没有发到客户群。请技术排查调用方传入的 AD 信息。
+
+— `12-07 15:06` 通知接口
+```
 
 MarkdownV2 处理：项目名等自由文本会转义保留字符（`.` `-` `(` 等），URL 和包名放在代码实体里（只转义 `` ` `` 和 `\`），所以群里看到的地址和包名是干净的，不会出现多余反斜杠。
 
@@ -259,7 +327,8 @@ print(r.json()["sent"], "个群已收到")
 ## 11. 边界
 
 - **有副作用**：每次成功调用都会往客户群发消息。KEY 只发给可信的调用方。
-- **只发项目自己的群**：不会发到管理员私聊或内部管理群。
+- **只发项目自己的群**：正常通知只发到该项目关联的客户群，不会发到管理员私聊或内部管理群。
+- **异常走管理员群**：匹配不到项目、AD 信息冲突这两种情况**只发管理员群**，不碰客户群。
 - **不写表**：本接口不改 Google Sheets 的任何数据（不改状态、不回填 APK 地址）。
 - **不保证向后兼容的破坏性变更**：新增字段允许；删除/改名字段会提前通知。
 - **暂无限流**：调用方自己控制频率；真需要了再加 nginx `limit_req`。

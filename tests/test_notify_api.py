@@ -17,7 +17,8 @@ from src.web.cache import ProjectCache
 NOTIFY_KEY = "notify-secret-key"
 
 
-def _app(tmp_path: Path, *, key=NOTIFY_KEY, bot=None, mappings=None, projects=None):
+def _app(tmp_path: Path, *, key=NOTIFY_KEY, bot=None, mappings=None, projects=None,
+         admin_chats=("-1009999",)):
     cfg = MagicMock()
     cfg.ui_bind = "127.0.0.1"
     cfg.ui_port = 8765
@@ -37,6 +38,8 @@ def _app(tmp_path: Path, *, key=NOTIFY_KEY, bot=None, mappings=None, projects=No
                 package_name="com.gggame.puzzle", adjust_key="tk_zzz"),
     ])
     app.state.cache = cache
+    app.state.admin_broadcast_chats = list(admin_chats)
+    app.state.admin_chat_id = 111
     mapping_repo = MagicMock()
     mapping_repo.load_all = MagicMock(
         return_value=mappings if mappings is not None else [
@@ -114,13 +117,86 @@ def test_identifier_required(tmp_path):
 
 # ===== 匹配 =====
 
-def test_unknown_project_returns_404(tmp_path):
-    client, _ = _app(tmp_path, bot=_bot())
+def test_unknown_project_returns_404_and_alerts_admin(tmp_path):
+    """匹配不到项目 → 404 + 告警管理员群（用户决定 2）。"""
+    bot = _bot()
+    client, _ = _app(tmp_path, bot=bot)
     r = client.post("/api/v1/notify/project", json={"project_id": "ZZZ-9",
                                                      "apk_url": "https://x/y.apk"},
                      headers={"Authorization": f"Bearer {NOTIFY_KEY}"})
     assert r.status_code == 404
-    assert r.json()["detail"] == "project not found"
+    detail = r.json()["detail"]
+    assert detail["message"] == "project not found"
+    assert detail["admin_alerted"] is True
+    # 告警发到管理员群，不发客户群
+    bot.send_message.assert_awaited_once()
+    chat_id, text = bot.send_message.await_args.args
+    assert chat_id == "-1009999"
+    assert "通知未匹配到项目" in text
+    assert "ZZZ-9" in text
+
+
+def test_ad_info_conflict_blocks_customer_group_and_alerts_admin(tmp_path):
+    """AD 冲突 → 不发客户群,只告警管理员群(用户决定 4)。"""
+    bot = _bot()
+    client, _ = _app(tmp_path, bot=bot)
+    r = client.post("/api/v1/notify/project",
+                     json={"project_id": "WW-001",
+                           "apk_url": "https://x/y.apk",
+                           "ad_info": "wrong_key"},
+                     headers={"Authorization": f"Bearer {NOTIFY_KEY}"})
+    assert r.status_code == 409
+    detail = r.json()["detail"]
+    assert "ad_info conflict" in detail["message"]
+    assert detail["sheet_ad_info"] == "tk_abc123"
+    assert detail["request_ad_info"] == "wrong_key"
+    assert detail["admin_alerted"] is True
+    # 只有一条消息,且是发到管理员群的告警,不是客户群
+    bot.send_message.assert_awaited_once()
+    chat_id, text = bot.send_message.await_args.args
+    assert chat_id == "-1009999"
+    assert "AD 信息冲突" in text
+    assert "tk_abc123" in text
+    assert "wrong_key" in text
+
+
+def test_ad_info_equal_to_sheet_is_not_a_conflict(tmp_path):
+    """传跟表里一样的 AD → 正常发客户群。"""
+    bot = _bot()
+    client, _ = _app(tmp_path, bot=bot)
+    r = client.post("/api/v1/notify/project",
+                     json={"project_id": "WW-001",
+                           "apk_url": "https://x/y.apk",
+                           "ad_info": "tk_abc123"},
+                     headers={"Authorization": f"Bearer {NOTIFY_KEY}"})
+    assert r.status_code == 200
+    assert bot.send_message.await_args.args[0] == "-100111"
+
+
+def test_admin_alert_falls_back_to_admin_private_chat(tmp_path):
+    """没配管理群 → 告警回退到管理员私聊。"""
+    bot = _bot()
+    client, _ = _app(tmp_path, bot=bot, admin_chats=())
+    r = client.post("/api/v1/notify/project", json={"project_id": "ZZZ-9",
+                                                     "apk_url": "https://x/y.apk"},
+                     headers={"Authorization": f"Bearer {NOTIFY_KEY}"})
+    assert r.status_code == 404
+    chat_id, text = bot.send_message.await_args.args
+    assert chat_id == "111"
+    assert "通知未匹配到项目" in text
+
+
+def test_ad_info_used_from_sheet_when_not_provided(tmp_path):
+    """不传 ad_info → 用表里的 ADJUST KEY,发客户群。"""
+    bot = _bot()
+    client, _ = _app(tmp_path, bot=bot)
+    r = client.post("/api/v1/notify/project", json={"project_id": "WW-001",
+                                                     "apk_url": "https://x/y.apk"},
+                     headers={"Authorization": f"Bearer {NOTIFY_KEY}"})
+    assert r.status_code == 200
+    chat_id, text = bot.send_message.await_args.args
+    assert chat_id == "-100111"
+    assert "tk_abc123" in text
 
 
 def test_ambiguous_project_returns_409_with_candidates(tmp_path):
@@ -195,18 +271,22 @@ def test_send_goes_to_project_group_with_all_fields(tmp_path):
     assert "已完成" in text
 
 
-def test_ad_info_can_be_overridden(tmp_path):
+def test_ad_info_is_used_when_project_has_no_sheet_ad(tmp_path):
+    """表里没有 ADJUST KEY → 调用方传的 ad_info 直接用,不判冲突。"""
     bot = _bot()
-    client, _ = _app(tmp_path, bot=bot)
+    client, _ = _app(tmp_path, bot=bot, projects=[
+        Project(project_id="WW-003", project_name="新项目",
+                package_name="com.gggame.new", adjust_key=None),
+    ], mappings=[Mapping(project_id="WW-003", chat_id="-100333", enabled=True)])
     r = client.post("/api/v1/notify/project",
-                     json={"project_id": "WW-001",
-                           "apk_url": "https://cdn.example.com/app.apk",
-                           "ad_info": "override_key"},
+                     json={"project_id": "WW-003",
+                           "apk_url": "https://x/y.apk",
+                           "ad_info": "brand_new_key"},
                      headers={"Authorization": f"Bearer {NOTIFY_KEY}"})
     assert r.status_code == 200
-    text = bot.send_message.await_args.args[1]
-    assert "override_key" in text
-    assert "tk_abc123" not in text
+    chat_id, text = bot.send_message.await_args.args
+    assert chat_id == "-100333"
+    assert "brand_new_key" in text
 
 
 def test_multiple_groups_all_receive_message(tmp_path):

@@ -22,7 +22,9 @@ from typing import Optional
 from fastapi import HTTPException
 
 from src.bot.notify_templates import render_notify_message
-from src.web.notify_match import match_project
+from src.web.notify_alerts import alert_ad_conflict
+from src.web.notify_delivery import deliver
+from src.web.notify_resolve import resolve_chat_ids, resolve_project
 
 log = logging.getLogger(__name__)
 
@@ -48,24 +50,6 @@ def dedup_key(payload: dict, project_id: str) -> str:
     return hashlib.sha256(blob.encode("utf-8")).hexdigest()
 
 
-def target_chat_ids(mappings: list, project_id: str) -> list[str]:
-    """取该项目的客户群 chat_id（去重，保持表里顺序）。
-
-    一个项目可以关联多个群（映射表一个项目多行），全部发。
-    disabled 的映射跳过。
-    """
-    out: list[str] = []
-    for m in mappings:
-        if m.project_id != project_id:
-            continue
-        if not m.enabled:
-            continue
-        cid = (m.chat_id or "").strip()
-        if cid and cid not in out:
-            out.append(cid)
-    return out
-
-
 async def dispatch_notify(app, body) -> dict:
     """执行一次通知。返回 200 响应体。
 
@@ -87,49 +71,11 @@ async def dispatch_notify(app, body) -> dict:
             detail="one of project_id or package_name is required",
         )
 
-    cache = getattr(app.state, "cache", None)
-    if cache is None or cache.empty():
-        raise HTTPException(status_code=503, detail="cache not ready")
-
-    result = match_project(
-        cache.list_projects(),
-        project_id=body.project_id,
-        package_name=body.package_name,
-    )
-    if result.mode == "conflict":
-        raise HTTPException(
-            status_code=409,
-            detail={
-                "message": "project_id and package_name point to different projects",
-                "candidates": result.candidates,
-            },
-        )
-    if result.ambiguous:
-        raise HTTPException(
-            status_code=409,
-            detail={"message": "ambiguous project", "candidates": result.candidates},
-        )
-    if not result.found:
-        raise HTTPException(status_code=404, detail="project not found")
-
+    result = await resolve_project(app, body, apk_url)
     project = result.project
     assert project is not None  # found 为 True 时一定有 project
 
-    mapping_repo = getattr(app.state, "mapping_repo", None)
-    if mapping_repo is None:
-        raise HTTPException(status_code=503, detail="mapping repo not configured")
-    try:
-        mappings = await asyncio.to_thread(mapping_repo.load_all)
-    except Exception as e:  # noqa: BLE001
-        log.exception("mapping load failed for notify")
-        raise HTTPException(status_code=502, detail=f"mapping load failed: {e}")
-
-    chat_ids = target_chat_ids(mappings, project.project_id)
-    if not chat_ids:
-        raise HTTPException(
-            status_code=404,
-            detail=f"no enabled customer group mapped for project {project.project_id}",
-        )
+    chat_ids = await resolve_chat_ids(app, project)
 
     key = dedup_key(body.model_dump(), project.project_id)
     notify_log = getattr(app.state, "notify_log", None)
@@ -151,6 +97,26 @@ async def dispatch_notify(app, body) -> dict:
             }
 
     ad_info = (body.ad_info or "").strip() or project.adjust_key
+
+    # AD 冲突判定：调用方传的 ad_info 与后台表里的 ADJUST KEY 不一致。
+    # 用户决定：以后台为准，且**不发客户群**，只告警管理员群让技术排查。
+    request_ad = (body.ad_info or "").strip()
+    sheet_ad = (project.adjust_key or "").strip()
+    if request_ad and sheet_ad and request_ad != sheet_ad:
+        alerted = await alert_ad_conflict(
+            app, project=project, request_ad_info=request_ad
+        )
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "message": "ad_info conflict: not sent to customer groups",
+                "project_id": project.project_id,
+                "sheet_ad_info": sheet_ad,
+                "request_ad_info": request_ad,
+                "admin_alerted": bool(alerted),
+            },
+        )
+
     text = render_notify_message(
         project_id=project.project_id,
         project_name=project.project_name,
@@ -162,32 +128,18 @@ async def dispatch_notify(app, body) -> dict:
         extra_note=body.note,
     )
 
-    sent = 0
-    failed = 0
-    errors: list[str] = []
-    for chat_id in chat_ids:
-        chat_ok = False
-        chat_error: Optional[str] = None
-        try:
-            await bot_service.send_message(chat_id, text)
-            sent += 1
-            chat_ok = True
-        except Exception as e:  # noqa: BLE001
-            failed += 1
-            chat_error = f"{type(e).__name__}: {e}"
-            errors.append(f"{chat_id}: {chat_error}")
-        if notify_log is not None:
-            # 按群记成功/失败：多群时不能用一个累计计数当结论，
-            # 否则第一个群失败会把后面成功的群也记成失败。
-            await asyncio.to_thread(
-                notify_log.record,
-                dedup_key=key,
-                notify_id=body.notify_id,
-                project_id=project.project_id,
-                chat_id=chat_id,
-                success=chat_ok,
-                error=chat_error,
-            )
+    delivery = await deliver(
+        app,
+        bot_service=bot_service,
+        chat_ids=chat_ids,
+        text=text,
+        dedup_key=key,
+        notify_id=body.notify_id,
+        project_id=project.project_id,
+    )
+    sent = delivery["sent"]
+    failed = delivery["failed"]
+    errors = delivery["errors"]
 
     if failed:
         raise HTTPException(

@@ -108,6 +108,10 @@ def create_app(
     app.state.bot_service = bot_service
     app.state.scheduler = scheduler
     app.state.admin_chat_id = admin_chat_id
+    # 内部管理群 chat_id 列表（scheduler.yaml 的 admin_broadcast_chats）。
+    # bot handlers 从参数拿，这里也挂一份到 state：通知接口的异常告警
+    # 要往管理员群发（匹配不到项目 / AD 冲突时）。
+    app.state.admin_broadcast_chats = list(admin_broadcast_chats or [])
     app.state.cache = None  # T3 注入 ProjectCache
     app.state.broadcast_svc = None  # Phase 3 注入 BroadcastSvc
     app.state.broadcast_cfg = broadcast_cfg  # Phase 3 注入 BroadcastConfig(scheduler.yaml)
