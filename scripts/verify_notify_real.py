@@ -15,6 +15,9 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+import env_paths  # noqa: E402
 
 from src.config import load_config  # noqa: E402
 from src.sheets.auth import make_gspread_client  # noqa: E402
@@ -24,11 +27,9 @@ from src.web.notify_match import match_project  # noqa: E402
 
 
 async def main() -> int:
-    # 主目录的真实配置（只读）
-    main_root = Path(r"D:\soft\checkGPRobot\.spyproject")
-    secrets = main_root / "config" / "secrets.yaml"
-    sheets_cfg = main_root / "config" / "sheets.yaml"
-    cfg = load_config(secrets, sheets_cfg)
+    print(f"      {env_paths.describe()}")
+    cfg = load_config(env_paths.secrets_path(), env_paths.sheets_path())
+    env_paths.use_server_config(cfg)
 
     print(f"[config] spreadsheets={len(cfg.spreadsheets)} "
           f"notify_api_key={'已配' if cfg.notify_api_key else '未配(路由不注册)'}")
@@ -45,11 +46,7 @@ async def main() -> int:
               f"{type(e).__name__}: {e}")
 
     # --- 2) 拉真实项目 + 真实映射 ---
-    # SA 路径在 secrets.yaml 里是相对路径(data/credentials/gcp-sa.json),
-    # 相对仓库根 —— 所以切到主目录再读,免得找不到文件。
-    import os
-
-    os.chdir(main_root)
+    # SA 路径已由 use_server_config() 纠正成当前环境的实际路径。
     client = make_gspread_client(cfg.google_service_account_json)
     repo = SheetRepo(client)
     projects = repo.fetch_all(cfg.spreadsheets)

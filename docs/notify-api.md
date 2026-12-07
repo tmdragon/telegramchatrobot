@@ -308,7 +308,11 @@ print(r.json()["sent"], "个群已收到")
 | `verify_notify_real_e2e.py` | 真实数据端到端验证 + 断言 | 不发（用替身接住） |
 | `verify_notify_real.py` | 真实 Sheets + 真实 bot token 只读校验 | 不发 |
 | `verify_notify_auth.py` | 鉴权验证（真实 KEY / 错误 KEY / 没 KEY） | 不发（用替身接住） |
-| `gen_notify_key.py` | 生成通知 KEY 并写入 `config/secrets.yaml` | 不涉及 |
+| `gen_notify_key.py` | 生成通知 KEY 并写入 `secrets.yaml` | 不涉及 |
+| `deploy/scripts/deploy_notify.sh` | **服务器**：同步代码 + 配 KEY + 重启 + 验证 | 最后打印的 curl 会真发 |
+
+> 脚本会自动探测环境：本地读工作树/主仓库的 `config/`，服务器读 `/etc/checkgprobot/`。
+> 本地和服务器用同一套脚本，不用改路径。
 
 ### 10.1 最快：自测一遍（推荐先跑这个）
 
@@ -350,9 +354,36 @@ python scripts/serve_notify_test.py
 
 ### 10.3 上生产后测
 
-1. 在服务器 `config/secrets.yaml` 加 `notify_api_key`（留空 = 路由不注册，外部访问 404）。
-2. 重启服务。
-3. 从外部服务器 curl：
+**服务器上的目录结构**（跟本地不一样，别用本地路径）：
+
+| | 路径 |
+|---|---|
+| 代码 | `/opt/checkgprobot`（含 `.venv/`） |
+| 配置 | `/etc/checkgprobot/secrets.yaml`、`sheets.yaml`、`scheduler.yaml` |
+| 凭据 | `/etc/checkgprobot/gcp-sa.json` |
+| 应用端口 | `8080`（只听 127.0.0.1，公网走 nginx 80/443） |
+| Python | `python3`（不是 `python`），venv 在 `/opt/checkgprobot/.venv/bin/python` |
+
+**步骤**：
+
+```bash
+# 1) 服务器上要有 notify 代码（服务器 git pull 的是远端分支）
+cd /opt/checkgprobot
+git fetch origin
+git checkout feature/notify-api        # 或把 feature/notify-api 合进你部署的分支
+git pull --ff-only
+
+# 2) 部署 + 配 KEY + 重启 + 验证（一条命令搞定）
+bash deploy/scripts/deploy_notify.sh
+```
+
+`deploy_notify.sh` 会：检查代码在不在 → 没有 `notify_api_key` 就生成并写进
+`/etc/checkgprobot/secrets.yaml` → 重启服务 → 用真实 HTTP 请求验证
+（不带 KEY 期望 401、错项目期望 404 + 管理员群告警）→ 最后打印可直接复制的 curl。
+
+> ⚠️ 脚本最后那条 curl **会真的发到客户群**，客户可见。先用不存在的项目号验证链路通不通，再拿真实项目号发。
+
+**从外部服务器调用**（公网入口，走 nginx）：
 
 ```bash
 curl -sS -X POST "https://你的域名/api/v1/notify/project" \
@@ -360,6 +391,19 @@ curl -sS -X POST "https://你的域名/api/v1/notify/project" \
   -H "Content-Type: application/json" \
   -d '{"project_id":"WW-001","apk_url":"https://cdn.example.com/a.apk","machine_configured":true}'
 ```
+
+服务器上也可以直接打本地端口（绕过 nginx，排查用）：
+
+```bash
+curl -sS -X POST "http://127.0.0.1:8080/api/v1/notify/project" \
+  -H "Authorization: Bearer $NOTIFY_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"project_id":"WW-001","apk_url":"https://cdn.example.com/a.apk"}'
+```
+
+> ⚠️ **服务器上不要用 `python run.py` 测**：那会再起一个实例跟 systemd 抢 bot
+> （`Conflict: terminated by other getUpdates request`），而且会拉起 scheduler
+> 往真实客户群发定时播报。
 
 ## 11. 运维：怎么把接口开出去
 

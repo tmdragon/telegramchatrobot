@@ -26,8 +26,9 @@ import uvicorn
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-MAIN_ROOT = Path(r"D:\soft\checkGPRobot\.spyproject")
+import env_paths  # noqa: E402
 
 from src.bot.notify_templates import render_notify_message  # noqa: E402
 from src.config import load_config  # noqa: E402
@@ -74,16 +75,17 @@ def build_app(cfg, projects, mappings, db_path: Path):
 
 
 async def main() -> int:
-    os.chdir(MAIN_ROOT)
-    cfg = load_config(MAIN_ROOT / "config" / "secrets.yaml",
-                      MAIN_ROOT / "config" / "sheets.yaml")
+    print(f"      {env_paths.describe()}")
+    cfg = load_config(env_paths.secrets_path(), env_paths.sheets_path())
+    env_paths.use_server_config(cfg)
     # 通知接口自己的 KEY（生产配置里还没配，这里只为验证）
     cfg.notify_api_key = NOTIFY_KEY
 
     # 真实管理员群（来自 scheduler.yaml）
     from src.scheduler.config import load_scheduler_config
-    sched = load_scheduler_config(MAIN_ROOT / "config" / "scheduler.yaml")
-    admin_chats = sched.admin_broadcast_chats
+    sched_path = env_paths.scheduler_path()
+    admin_chats = load_scheduler_config(sched_path).admin_broadcast_chats \
+        if sched_path else []
     print(f"[real] 管理员群(admin_broadcast_chats): {admin_chats}")
 
     client = make_gspread_client(cfg.google_service_account_json)
@@ -107,7 +109,7 @@ async def main() -> int:
     print(f"[real] 目标项目 {target.project_id} → 客户群 {target_chats}")
     print(f"[real] 该项目表里 ADJUST KEY = {target.adjust_key!r}")
 
-    db_path = Path(r"D:\soft\checkGPRobot\.worktrees\notify-api\data") / "real_e2e.db"
+    db_path = env_paths.app_dir() / "data" / "real_e2e.db"
     db_path.parent.mkdir(parents=True, exist_ok=True)
     if db_path.exists():
         db_path.unlink()

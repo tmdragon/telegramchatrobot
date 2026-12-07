@@ -33,8 +33,9 @@ import uvicorn
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-MAIN_ROOT = Path(r"D:\soft\checkGPRobot\.spyproject")
+import env_paths  # noqa: E402
 
 from src.config import load_config  # noqa: E402
 from src.sheets.auth import make_gspread_client  # noqa: E402
@@ -72,10 +73,10 @@ def main() -> int:
                     help="起服务→自己发一次请求→打印结果→退出（不需要手动 curl）")
     args = ap.parse_args()
 
-    # 配置从主目录读（gitignored，不进版本库）
-    os.chdir(MAIN_ROOT)
-    cfg = load_config(MAIN_ROOT / "config" / "secrets.yaml",
-                      MAIN_ROOT / "config" / "sheets.yaml")
+    # 配置：服务器读 /etc/checkgprobot/，本地读仓库 config/
+    print(f"      {env_paths.describe()}")
+    cfg = load_config(env_paths.secrets_path(), env_paths.sheets_path())
+    env_paths.use_server_config(cfg)
 
     # KEY：优先用配置里真的 notify_api_key（跟生产一致），
     # 没配才随机生成一个仅本机用的临时 KEY。
@@ -136,10 +137,16 @@ def main() -> int:
 
     # 管理员群（告警目标）
     from src.scheduler.config import load_scheduler_config
-    sched = load_scheduler_config(MAIN_ROOT / "config" / "scheduler.yaml")
-    app.state.admin_broadcast_chats = list(sched.admin_broadcast_chats)
-    app.state.admin_chat_id = int(cfg.admin_chat_id or 0)
-    print(f"      管理员群(告警目标): {app.state.admin_broadcast_chats}")
+    sched_path = env_paths.scheduler_path()
+    if sched_path is None:
+        app.state.admin_broadcast_chats = []
+        app.state.admin_chat_id = int(cfg.admin_chat_id or 0)
+        print("      找不到 scheduler.yaml，管理员群告警不可用")
+    else:
+        sched = load_scheduler_config(sched_path)
+        app.state.admin_broadcast_chats = list(sched.admin_broadcast_chats)
+        app.state.admin_chat_id = int(cfg.admin_chat_id or 0)
+        print(f"      管理员群(告警目标): {app.state.admin_broadcast_chats}")
 
     port = args.port or _free_port()
     print("[2/4] 启动 HTTP 服务…")

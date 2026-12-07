@@ -14,11 +14,13 @@ from __future__ import annotations
 
 import argparse
 import secrets
+import sys
 from pathlib import Path
 
-SECRETS_PATH = Path(
-    r"D:\soft\checkGPRobot\.spyproject\config\secrets.yaml"
-)
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+import env_paths  # noqa: E402
+
 KEY_NAME = "notify_api_key"
 
 
@@ -27,13 +29,18 @@ def main() -> int:
     ap.add_argument("--force", action="store_true", help="已有 KEY 时强制覆盖")
     ap.add_argument("--print", dest="only_print", action="store_true",
                     help="只打印，不写文件")
+    ap.add_argument("--secrets", type=Path, default=None,
+                    help="secrets.yaml 路径（默认自动探测）")
     args = ap.parse_args()
 
-    if not SECRETS_PATH.exists():
-        print(f"[FAIL] 找不到 {SECRETS_PATH}")
+    path = args.secrets or env_paths.secrets_path()
+    if not path.exists():
+        print(f"[FAIL] 找不到 {path}")
+        print(f"       {env_paths.describe()}")
         return 1
+    print(f"[path] {path}")
 
-    raw = SECRETS_PATH.read_bytes()
+    raw = path.read_bytes()
     text = raw.decode("utf-8")
     lines = text.splitlines()
     existing = next(
@@ -63,9 +70,9 @@ def main() -> int:
     else:
         new_text = text.rstrip("\r\n") + nl + f'{KEY_NAME}: "{key}"' + nl
 
-    SECRETS_PATH.write_bytes(new_text.encode("utf-8"))
+    path.write_bytes(new_text.encode("utf-8"))
 
-    print(f"[ok] {KEY_NAME} 已写入 {SECRETS_PATH}")
+    print(f"[ok] {KEY_NAME} 已写入 {path}")
     print(f"     值: {key}")
     print(f"     长度: {len(key)} 字符（256 bit 熵）")
     return 0

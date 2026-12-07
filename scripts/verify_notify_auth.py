@@ -22,8 +22,9 @@ import uvicorn
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-MAIN_ROOT = Path(r"D:\soft\checkGPRobot\.spyproject")
+import env_paths  # noqa: E402
 
 from src.config import load_config  # noqa: E402
 from src.sheets.auth import make_gspread_client  # noqa: E402
@@ -46,9 +47,9 @@ def _free_port() -> int:
 
 
 def main() -> int:
-    os.chdir(MAIN_ROOT)
-    cfg = load_config(MAIN_ROOT / "config" / "secrets.yaml",
-                      MAIN_ROOT / "config" / "sheets.yaml")
+    print(f"      {env_paths.describe()}")
+    cfg = load_config(env_paths.secrets_path(), env_paths.sheets_path())
+    env_paths.use_server_config(cfg)
     real_key = (getattr(cfg, "notify_api_key", "") or "").strip()
     if not real_key:
         print("[FAIL] 配置里没有 notify_api_key —— 先跑 scripts/gen_notify_key.py")
