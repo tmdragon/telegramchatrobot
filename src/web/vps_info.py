@@ -24,8 +24,13 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Any, Optional
 
+from src.web.filters import humanize_duration
+
 # 单元格里写的有效期是北京时间；固定偏移即可，不引入 zoneinfo（Windows 上缺 tzdata）。
 _BEIJING = timezone(timedelta(hours=8))
+
+# 分享链接的寿命以天计（样例里给了约 4 天），剩不到一天就提醒去表格里换一条。
+ACCESS_WARNING_SECONDS = 24 * 3600
 
 # 字段 → 单元格里可能出现的标签写法（长写法排前面，`有效期至` 是 `链接有效期至` 的后缀）。
 _LABELS: dict[str, tuple[str, ...]] = {
@@ -125,3 +130,47 @@ def is_expired(access: VpsAccess, now: Optional[datetime] = None) -> Optional[bo
     elif now.tzinfo is None:
         now = now.replace(tzinfo=_BEIJING)
     return now >= access.expires_at
+
+
+def _badge(state: str, text: str, title: str = "", seconds_left: Optional[int] = None) -> dict:
+    return {"state": state, "text": text, "title": title, "seconds_left": seconds_left}
+
+
+def describe_access(value: Any, now: Optional[datetime] = None) -> dict:
+    """单元格 → 徽章信息 ``{state, text, title, seconds_left}``。
+
+    徽章会进 DOM，所以这里**只回状态和文案**：链接、`key`、访问密码、企业名称、服务器名称
+    一个都不回，连具体到期时刻也不回（`title` 留空），只给"还剩多久 / 已过期多久"。
+
+    state:
+      - ``unknown`` 单元格为空（text 为空，模板不渲染徽章）或没写有效期（text="有效期未知"）
+      - ``invalid`` 单元格不完整（缺分享链接或访问密码），提示去表格里补
+      - ``expired`` 分享链接已过期
+      - ``soon``    剩余不足 :data:`ACCESS_WARNING_SECONDS`
+      - ``ok``      剩余时间充足
+
+    ``unknown`` **不等于**"还能用"：没写有效期时模板会明确显示"有效期未知"，
+    不让调用方把它当成未过期。
+    """
+    if not isinstance(value, str) or not value.strip():
+        return _badge("unknown", "")
+
+    try:
+        access = parse_vps_info(value)
+    except VpsInfoError as exc:
+        # 异常信息只说缺了什么，不含单元格内容（见 VpsInfoError）。
+        return _badge("invalid", "vps_info 不完整", str(exc))
+
+    if access.expires_at is None:
+        return _badge("unknown", "有效期未知")
+
+    reference = now or datetime.now(timezone.utc)
+    if reference.tzinfo is None:
+        reference = reference.replace(tzinfo=_BEIJING)
+    seconds_left = int((access.expires_at - reference).total_seconds())
+
+    if seconds_left <= 0:
+        return _badge("expired", f"链接已过期 {humanize_duration(-seconds_left)}", "", seconds_left)
+    if seconds_left <= ACCESS_WARNING_SECONDS:
+        return _badge("soon", f"即将过期 · 剩 {humanize_duration(seconds_left)}", "", seconds_left)
+    return _badge("ok", f"有效期剩 {humanize_duration(seconds_left)}", "", seconds_left)

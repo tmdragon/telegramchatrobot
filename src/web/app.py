@@ -23,6 +23,7 @@ from src.sheets.mapping_repo import MappingRepo
 from src.store.db import Store
 from src.web.artifact_links import describe_expiry
 from src.web.filters import humanize_duration, payment_badge, status_badge
+from src.web.vps_info import describe_access
 
 
 TEMPLATES_DIR = "src/web/templates"
@@ -132,6 +133,9 @@ def create_app(
     templates.env.filters["humanize_duration"] = humanize_duration
     # 产物下载链接的有效期徽章：模板里 `url | artifact_expiry` 拿到 {state,text,title}。
     templates.env.filters["artifact_expiry"] = describe_expiry
+    # vps_info 分享链接的有效期徽章：`cell | vps_access_status`。
+    # 只回状态与文案，不回显单元格内容（链接、key、密码都不进 DOM）。
+    templates.env.filters["vps_access_status"] = describe_access
     app.state.templates = templates
 
     @app.get("/health")

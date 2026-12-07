@@ -34,6 +34,14 @@
         <span class="expiry-badge expiry-badge--{{ expiry.state }}" title="{{ expiry.title }}">{{ expiry.text }}</span>
       {% endif %}
     {% endif %}
+    {# vps_info：分享链接会过期，过期了远程桌面就打不开。徽章只回状态与文案，
+       链接 / key / 密码 / 到期时刻都不进 DOM；没写有效期时显示"有效期未知"，不当成未过期。 #}
+    {% if is_vps_secret %}
+      {% set vps_status = field.value | vps_access_status %}
+      {% if vps_status.text %}
+        <span class="expiry-badge expiry-badge--{{ vps_status.state }}" title="{{ vps_status.title }}">{{ vps_status.text }}</span>
+      {% endif %}
+    {% endif %}
     {% if is_locked %}
       <span class="field-cell__lock-icon" aria-label="locked">🔒</span>
     {% endif %}

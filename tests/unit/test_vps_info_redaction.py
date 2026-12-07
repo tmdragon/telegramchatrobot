@@ -197,3 +197,65 @@ def test_project_id_stays_locked():
 
     assert response.status_code == 400
     assert "locked" in response.json()["detail"]
+
+
+# ---------- 分享链接有效期徽章 ----------
+
+# 同样的凭据结构，但带一个早已过去的有效期：徽章状态不依赖"现在"，测试才稳定。
+EXPIRED_CELL = (
+    "https://host.invalid/remote?key=SECRET 访问密码：SECRET 链接有效期至：2000-01-01 00:00:00"
+)
+
+
+def test_project_page_shows_an_expired_badge_without_the_value():
+    client, cache, _ = _app()
+    cache.replace([_project(EXPIRED_CELL)])
+
+    page = client.get("/project/PRJ-001")
+
+    assert page.status_code == 200
+    assert "已过期" in page.text
+    assert "expiry-badge--expired" in page.text
+    # 徽章只回状态与文案：链接、key、密码、到期时刻都不进 DOM。
+    assert "SECRET" not in page.text
+    assert "2000-01-01" not in page.text
+
+
+def test_project_page_marks_an_incomplete_cell_instead_of_pretending_it_is_usable():
+    """SECRET 里没有「访问密码」标签：徽章要说"不完整"，不能显示成还能用。"""
+    client, cache, _ = _app()
+    cache.replace([_project()])
+
+    page = client.get("/project/PRJ-001")
+
+    assert "vps_info 不完整" in page.text
+    assert "SECRET" not in page.text
+
+
+def test_vps_access_endpoint_returns_status_only():
+    client, cache, _ = _app()
+    cache.replace([_project(EXPIRED_CELL)])
+
+    response = client.get(f"/api/projects/PRJ-001/fields/{VPS_FIELD_ID}/vps-access")
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["state"] == "expired"
+    assert "已过期" in body["text"]
+    assert "SECRET" not in response.text
+    assert "2000-01-01" not in response.text
+
+
+def test_vps_access_endpoint_rejects_other_fields():
+    client, cache, _ = _app()
+    cache.replace([_project()])
+
+    not_vps = client.get(f"/api/projects/PRJ-001/fields/{PID_FIELD_ID}/vps-access")
+    assert not_vps.status_code == 400
+    assert "SECRET" not in not_vps.text
+
+    missing = client.get("/api/projects/PRJ-001/fields/ss1::项目主表::9::9/vps-access")
+    assert missing.status_code == 404
+
+    unknown_project = client.get(f"/api/projects/PRJ-NOPE/fields/{VPS_FIELD_ID}/vps-access")
+    assert unknown_project.status_code == 404
