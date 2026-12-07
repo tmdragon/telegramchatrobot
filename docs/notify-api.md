@@ -99,7 +99,6 @@ POST /api/v1/notify/project?key=<KEY>   # 兜底(简单脚本)
 - 消息用 Telegram MarkdownV2 发送（跟系统其它播报一致）。
 
 ### 5.1 管理员群告警
-
 有两种情况**不发客户群**，改为往**管理员群**（`scheduler.yaml` 的 `admin_broadcast_chats` 内部管理群；没配时回退到管理员私聊 `admin_chat_id`）发一条告警：
 
 | 情况 | HTTP | 告警内容 |
@@ -299,7 +298,68 @@ r.raise_for_status()
 print(r.json()["sent"], "个群已收到")
 ```
 
-## 10. 运维：怎么把接口开出去
+## 10. 怎么测试（本地，不碰生产）
+
+工作树里带了三个脚本，都在 `scripts/` 下：
+
+| 脚本 | 用途 | 发真消息？ |
+|---|---|---|
+| `serve_notify_test.py` | 起一个只有通知接口的本地服务器 | `--dry-run` 不发；不加参数**真发** |
+| `verify_notify_real_e2e.py` | 真实数据端到端验证 + 断言 | 不发（用替身接住） |
+| `verify_notify_real.py` | 真实 Sheets + 真实 bot token 只读校验 | 不发 |
+
+### 10.1 最快：自测一遍（推荐先跑这个）
+
+```bash
+cd D:\soft\checkGPRobot\.worktrees\notify-api
+python scripts/serve_notify_test.py --dry-run --selftest
+```
+
+它会自己起服务、自己发 4 次请求、打印结果后退出：
+
+- 正常通知 → 200，`sent=1`，消息打到该项目真实客户群（dry-run 只打印不真发）
+- 重复投递（同 `notify_id`） → 200，`deduped=true`，`sent=0`
+- 匹配不到项目 → 404 + `admin_alerted=true`，告警发管理员群
+- AD 冲突 → 409 + `admin_alerted=true`，**只**告警管理员群，客户群零消息
+
+### 10.2 手动测（像外部服务器那样调）
+
+```bash
+cd D:\soft\checkGPRobot\.worktrees\notify-api
+
+# 演练：消息只打印，不发 Telegram
+python scripts/serve_notify_test.py --dry-run
+
+# 真发：会真的把消息发到 Telegram 群！
+python scripts/serve_notify_test.py
+```
+
+脚本启动后会打印地址、临时 KEY 和**可直接复制的 curl 命令**，把 `project_id` 换成别的项目号就能测那个项目的群。
+
+> ⚠️ **真发模式会真的发到客户群** —— 客户能看到这条消息。先用 `--dry-run` 确认内容，再决定要不要真发。
+
+**这个脚本为什么安全**：
+
+- **不启动 scheduler** → 不会有定时播报/状态变更播报打客户群（完整跑 `run.py` 会启动，它是每 5 分钟刷新 + 状态变更播报，测试时千万别跑那个）。
+- **不启动 bot polling** → 只 `getMe` 校验 token，不 `getUpdates`，不会跟生产实例抢 bot（`Conflict: terminated by other getUpdates request`）。
+- **只监听 127.0.0.1** → 外部访问不到。
+- **KEY 每次随机** → 仅本机测试用，不是生产 KEY。
+- 配置从主目录 `config/` 读（gitignored，不进版本库），工作树里不留密钥。
+
+### 10.3 上生产后测
+
+1. 在服务器 `config/secrets.yaml` 加 `notify_api_key`（留空 = 路由不注册，外部访问 404）。
+2. 重启服务。
+3. 从外部服务器 curl：
+
+```bash
+curl -sS -X POST "https://你的域名/api/v1/notify/project" \
+  -H "Authorization: Bearer $NOTIFY_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"project_id":"WW-001","apk_url":"https://cdn.example.com/a.apk","machine_configured":true}'
+```
+
+## 11. 运维：怎么把接口开出去
 
 1. 在 `config/secrets.yaml`（服务器上是 `/etc/checkgprobot/secrets.yaml`）填 KEY：
 
@@ -325,7 +385,7 @@ print(r.json()["sent"], "个群已收到")
 
 3. 改完 `systemctl restart checkgprobot` + `nginx -t && systemctl reload nginx`。
 
-## 11. 边界
+## 12. 边界
 
 - **有副作用**：每次成功调用都会往客户群发消息。KEY 只发给可信的调用方。
 - **只发项目自己的群**：正常通知只发到该项目关联的客户群，不会发到管理员私聊或内部管理群。
