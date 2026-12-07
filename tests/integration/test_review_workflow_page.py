@@ -48,6 +48,21 @@ def test_review_page_ships_project_search_picker(tmp_path):
     assert "请先搜索并选择一个项目" in response.text
 
 
+def test_review_page_puts_task_feedback_next_to_the_form(tmp_path):
+    store = Store(tmp_path / "review.db")
+    store.init_schema()
+    cfg = MagicMock()
+    cfg.review_api_key = "test-key"
+    app = create_app(cfg, store, MagicMock(), MagicMock())
+
+    response = TestClient(app, headers={"X-Review-API-Key": "test-key"}).get("/review")
+
+    assert response.status_code == 200
+    # 这一页有 233 行产物表格，建任务的结果提示放在页首等于看不见：必须紧挨着表单。
+    assert response.text.index("启动提审准备任务") < response.text.index('id="review-message"')
+    assert response.text.index('id="review-message"') < response.text.index('id="task-form"')
+
+
 def test_review_page_loads_picker_module():
     bootstrap = Path(__file__).resolve().parents[2] / "src" / "web" / "static" / "js" / "page-bootstrap.js"
     text = bootstrap.read_text(encoding="utf-8")

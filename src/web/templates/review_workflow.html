@@ -3,7 +3,6 @@
 {% block content %}
 <main class="page page--review">
   <header><h1>提审工作台</h1><p>VPS 由项目表提供；提审准备任务创建后交由人工处理。</p></header>
-  <div id="review-message" role="status" aria-live="polite"></div>
   <section>
     <h2>项目 VPS 配置</h2>
     <p>VPS 信息由项目表的 VPS 列提供，这里只显示是否已配置；凭据不会显示在页面上。</p>
@@ -42,6 +41,8 @@
   </section>
   <section>
     <h2>启动提审准备任务</h2>
+    <!-- 提示放在表单正上方：这一页有 233 行产物表格，提示放页首等于看不见。 -->
+    <div id="review-message" role="status" aria-live="polite"></div>
     <form id="task-form" action="/api/review/tasks" method="post">
       <div class="project-picker" data-project-picker>
         <div class="project-picker__head">
