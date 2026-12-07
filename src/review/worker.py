@@ -21,6 +21,7 @@ import re
 from typing import Any, Callable
 
 from src.models.review import ReviewStep, ReviewTask
+from src.review.console import ConsoleError, focus_console
 from src.review.vps_report import (
     KIND_CANARY,
     KIND_REPORT,
@@ -265,6 +266,9 @@ class ReviewWorker:
 
     async def _ensure_clean_input(self, desktop, task_id: str, password: str) -> None:
         """敲一条只带令牌的 curl，确认命令原样到了 VPS；不通就切一次输入法再试。"""
+        # 先把 PowerShell 控制台开出来并拿到焦点，否则敲的字符根本没人接：
+        # 命令没进控制台，回执自然永远不来（2026-12-08 线上首次实跑就栽在这）。
+        await self._focus_console(desktop)
         for attempt in range(3):
             try:
                 token = mint_token(self._secret, task_id, KIND_CANARY)
@@ -283,6 +287,13 @@ class ReviewWorker:
                 await desktop.press("Control+Space")
                 await asyncio.sleep(1.5)
         raise WorkerError("输入通道自检失败：canary 回执一直没到")
+
+    async def _focus_console(self, desktop) -> None:
+        """保证 PowerShell 控制台开着且有焦点，然后清掉上一轮留下的半行。"""
+        try:
+            await focus_console(desktop)
+        except ConsoleError as exc:
+            raise WorkerError(_scrub(str(exc))) from exc
 
     # ---------- 下载 + 回传 ----------
 

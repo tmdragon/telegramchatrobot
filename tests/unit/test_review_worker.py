@@ -4,10 +4,12 @@
 """
 import re
 from datetime import datetime, timezone
+from types import SimpleNamespace
 
 import pytest
 
 from src.models.project import Field, Project, SheetView
+from src.review.remote_desktop import RemoteDesktopError
 from src.review.vps_report import KIND_CANARY, KIND_REPORT, ReportRegistry
 from src.review.worker import ReviewWorker, STEP_KEYS
 from src.store.db import Store
@@ -61,7 +63,8 @@ class FakeDesktop:
     """按命令里的令牌把回执投递回 registry，模拟 VPS 上的 curl。"""
 
     def __init__(self, share_url, password, *, registry, task_id,
-                 canary_misses=0, report_payload=None, report_misses=0):
+                 canary_misses=0, report_payload=None, report_misses=0,
+                 console_ready=True, navy_ratio=0.14):
         self.share_url = share_url
         self.password = password
         self._registry = registry
@@ -69,7 +72,10 @@ class FakeDesktop:
         self._canary_misses = canary_misses
         self._report_misses = report_misses
         self._report_payload = report_payload
+        self._console_ready = console_ready
+        self._navy_ratio = navy_ratio
         self.opened = False
+        self.console_ready_called = 0
         self.commands: list[str] = []
         self.keys: list[str] = []
 
@@ -82,7 +88,18 @@ class FakeDesktop:
     async def open(self):
         self.opened = True
 
+    async def ensure_console(self):
+        """模拟按深蓝像素找控制台并拿焦点。"""
+        self.console_ready_called += 1
+        if not self._console_ready:
+            raise RemoteDesktopError("PowerShell 控制台没起来")
+        return SimpleNamespace(navy_ratio=self._navy_ratio, rect=(0, 0, 1600, 1024),
+                               console_point=(100, 100))
+
     async def type_command(self, text, delay=120):
+        # 真实实现里字符只有在控制台有焦点时才会被接走。
+        if self.console_ready_called == 0:
+            raise AssertionError("type_command 之前必须先 ensure_console()")
         self.commands.append(text)
 
     async def press(self, key):
@@ -223,6 +240,47 @@ async def test_canary_miss_triggers_ime_toggle_then_succeeds(env):
     # 第一次 canary 没回来 → 按了一次 Ctrl+Space → 第二次通了。
     assert desktop.keys.count("Control+Space") == 1
     assert workflow.get_task(task.task_id).status == "waiting_human"
+
+
+@pytest.mark.asyncio
+async def test_console_is_opened_and_focused_before_typing(env):
+    """敲命令前必须先把 PowerShell 控制台弄出来并拿到焦点。
+
+    回归测试：2026-12-08 线上首次实跑时 worker 从不调用 ensure_console()，
+    字符没有接收方，canary 回执永远不来，任务卡在 download_aab_on_vps 落 failed。
+    """
+    store, cache, workflow, registry = env
+    task = workflow.start_task("PRJ-1", "web")
+    worker = _worker(env)
+    _worker.task_id = task.task_id
+
+    assert await worker.run_once() is True
+    desktop = worker._created[0]
+    # FakeDesktop.type_command 在 ensure_console 没被调用过时会直接断言失败。
+    assert desktop.console_ready_called >= 1
+    # 清残留用 Esc 而不是先回车：先回车会把上一轮的半行**执行掉**。
+    assert desktop.keys.index("Escape") < desktop.keys.index("Enter")
+
+
+@pytest.mark.asyncio
+async def test_console_not_available_fails_download_step(env):
+    """控制台开不起来 → 下载那步失败，不要把错报成 canary 超时。"""
+    store, cache, workflow, registry = env
+    task = workflow.start_task("PRJ-1", "web")
+    worker = _worker(env, desktop_kwargs={"console_ready": False})
+    _worker.task_id = task.task_id
+    monkey = pytest.MonkeyPatch()
+    monkey.setattr("src.review.worker.CANARY_TIMEOUT", 0.05)
+    try:
+        await worker.run_once()
+    finally:
+        monkey.undo()
+
+    steps = _steps(workflow, task.task_id)
+    assert steps["download_aab_on_vps"].status == "failed"
+    error = steps["download_aab_on_vps"].error or ""
+    assert "控制台" in error
+    assert workflow.get_task(task.task_id).status == "failed"
 
 
 @pytest.mark.asyncio
