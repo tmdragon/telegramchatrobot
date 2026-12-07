@@ -310,6 +310,9 @@ print(r.json()["sent"], "个群已收到")
 | `verify_notify_auth.py` | 鉴权验证（真实 KEY / 错误 KEY / 没 KEY） | 不发（用替身接住） |
 | `gen_notify_key.py` | 生成通知 KEY 并写入 `secrets.yaml` | 不涉及 |
 | `deploy/scripts/deploy_notify.sh` | **服务器**：同步代码 + 配 KEY + 重启 + 验证 | 最后打印的 curl 会真发 |
+| `deploy/scripts/server_apply_notify.sh` | 服务器：备份 + 复制文件 + 打补丁 + 重启 | 否 |
+| `deploy/scripts/server_verify_public.sh` | 服务器：公网 HTTPS 入口验证 | 否 |
+| `start-test.bat` | **Windows 双击**即可跑本机测试 | 不发（dry-run） |
 
 > 脚本会自动探测环境：本地读工作树/主仓库的 `config/`，服务器读 `/etc/checkgprobot/`。
 > 本地和服务器用同一套脚本，不用改路径。
@@ -354,6 +357,15 @@ python scripts/serve_notify_test.py
 
 ### 10.3 上生产后测
 
+**服务器已部署完成**（2026-12-08）。公网地址：
+
+```
+POST https://gplove.me/api/v1/notify/project
+```
+
+KEY 存在服务器 `/root/notify_api_key.txt`（`chmod 600`），也写在
+`/etc/checkgprobot/secrets.yaml` 的 `notify_api_key`。
+
 **服务器上的目录结构**（跟本地不一样，别用本地路径）：
 
 | | 路径 |
@@ -386,7 +398,7 @@ bash deploy/scripts/deploy_notify.sh
 **从外部服务器调用**（公网入口，走 nginx）：
 
 ```bash
-curl -sS -X POST "https://你的域名/api/v1/notify/project" \
+curl -sS -X POST "https://gplove.me/api/v1/notify/project" \
   -H "Authorization: Bearer $NOTIFY_KEY" \
   -H "Content-Type: application/json" \
   -d '{"project_id":"WW-001","apk_url":"https://cdn.example.com/a.apk","machine_configured":true}'
