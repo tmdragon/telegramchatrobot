@@ -116,6 +116,61 @@ def test_prepare_entry_requires_exactly_one_configured_vps(service):
     assert excinfo.value.status_code == 409
 
 
+def _project_with_vps_cell(service, value: str):
+    from datetime import datetime, timezone
+
+    from src.models.project import Field, Project, SheetView
+
+    service.cache.replace([Project(
+        project_id="PRJ-1",
+        project_name="Test project",
+        sheets=[SheetView(
+            spreadsheet_id="ss1",
+            sheet_name="项目主表",
+            fields=[Field(
+                name="VPS虚拟机信息", value=value,
+                column_index=2, row_index=2, recognized_as="vps_info",
+            )],
+            fetched_at=datetime.now(timezone.utc),
+        )],
+    )])
+
+
+def test_prepare_entry_rejects_an_expired_share_link(service):
+    """链接过期了远程桌面就打不开，任务建了也推不动：直接 409，且不回显单元格内容。"""
+    _project_with_vps_cell(
+        service,
+        "https://host.invalid/remote?key=SECRET 访问密码：PW 链接有效期至：2000-01-01 00:00:00",
+    )
+
+    with pytest.raises(ReviewWorkflowError) as excinfo:
+        service.start_task("PRJ-1", "telegram")
+
+    assert excinfo.value.status_code == 409
+    assert "expired" in excinfo.value.detail
+    assert "SECRET" not in excinfo.value.detail
+    assert "PW" not in excinfo.value.detail
+    assert service.store.list_review_tasks("PRJ-1") == []
+
+
+def test_prepare_entry_allows_a_cell_without_an_expiry(service):
+    """没写有效期 = 未知，不拦：拦截面只覆盖"明确已过期"。"""
+    _project_with_vps_cell(service, "https://host.invalid/remote?key=SECRET 访问密码：PW")
+
+    task = service.start_task("PRJ-1", "telegram")
+
+    assert task.status == "waiting_human"
+
+
+def test_prepare_entry_allows_an_incomplete_cell(service):
+    """单元格不完整（缺访问密码）也不拦，由详情页徽章提示。"""
+    _project_with_vps_cell(service, "https://host.invalid/remote?key=SECRET")
+
+    task = service.start_task("PRJ-1", "telegram")
+
+    assert task.status == "waiting_human"
+
+
 def test_manual_vps_configuration_is_gone(service):
     with pytest.raises(ReviewWorkflowError) as excinfo:
         service.configure_vps("PRJ-1")

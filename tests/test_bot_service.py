@@ -5,6 +5,8 @@
 """
 from __future__ import annotations
 
+import asyncio
+import contextlib
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -13,6 +15,16 @@ from src.bot.service import BotService
 
 
 pytestmark = pytest.mark.asyncio
+
+
+async def _cancel_polling(svc: BotService) -> None:
+    """收掉 start_polling() 起的后台任务，避免测试结束时留下 pending task。"""
+    task = svc._polling_task
+    if task is None:
+        return
+    task.cancel()
+    with contextlib.suppress(asyncio.CancelledError):
+        await task
 
 
 def _fake_app_and_bot(*, me_username: str = "test_bot"):
@@ -79,7 +91,12 @@ async def test_init_raises_on_invalid_token():
 # ---------- start_polling() ----------
 
 async def test_start_polling_initializes_and_starts():
-    """start_polling() 应按顺序调 initialize → start → start_polling(drop_pending_updates=True)。"""
+    """start_polling() = initialize → start → 起我们自己的 polling 任务。
+
+    刻意**不**用 PTB 自带的 `updater.start_polling()`：它在 NetworkError 之外的未知异常上
+    会 raise 出去，被 asyncio 交给 uvicorn 后整个进程退出（实测崩了 5 次以上，
+    见 src/bot/service.py 的模块 docstring）。
+    """
     svc = BotService()
     app, bot = _fake_app_and_bot()
     with patch("src.bot.service.Application") as AppCls:
@@ -92,8 +109,46 @@ async def test_start_polling_initializes_and_starts():
 
     app.initialize.assert_awaited_once()
     app.start.assert_awaited_once()
-    app.updater.start_polling.assert_awaited_once()
-    assert app.updater.start_polling.await_args.kwargs.get("drop_pending_updates") is True
+    app.updater.start_polling.assert_not_awaited()
+    assert svc._polling_task is not None
+    assert not svc._polling_task.done()
+    await _cancel_polling(svc)
+
+
+async def test_own_polling_loop_fetches_and_processes_updates():
+    """自有循环：get_updates → process_update，并记住 update_id 作为下一次的 offset。"""
+    svc = BotService()
+    app, bot = _fake_app_and_bot()
+    update = MagicMock(update_id=7)
+    calls: list[dict] = []
+
+    async def _get_updates(**kwargs):
+        calls.append(kwargs)
+        if len(calls) == 1:
+            return [update]
+        await asyncio.sleep(3600)  # 之后挂着，等测试 cancel
+        return []
+
+    bot.get_updates = AsyncMock(side_effect=_get_updates)
+    app.process_update = AsyncMock()
+
+    with patch("src.bot.service.Application") as AppCls:
+        builder = MagicMock()
+        builder.token.return_value = builder
+        builder.build.return_value = app
+        AppCls.builder.return_value = builder
+        await svc.init("ok")
+        await svc.start_polling()
+        for _ in range(100):
+            if bot.get_updates.await_count:
+                break
+            await asyncio.sleep(0.01)
+
+    app.process_update.assert_awaited_once_with(update)
+    assert svc._last_update_id == 7
+    assert calls[0]["timeout"] == 10
+    assert calls[0]["offset"] is None  # 还没有 update_id 时不带 offset
+    await _cancel_polling(svc)
 
 
 async def test_start_polling_requires_init():
@@ -119,7 +174,9 @@ async def test_start_is_backward_compat_shim():
     bot.get_me.assert_awaited_once()
     app.initialize.assert_awaited_once()
     app.start.assert_awaited_once()
-    app.updater.start_polling.assert_awaited_once()
+    app.updater.start_polling.assert_not_awaited()
+    assert svc._polling_task is not None
+    await _cancel_polling(svc)
 
 
 # ---------- stop() ----------

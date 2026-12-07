@@ -29,6 +29,20 @@ from src.web.vps_info import describe_access
 TEMPLATES_DIR = "src/web/templates"
 
 
+class NoCacheStaticFiles(StaticFiles):
+    """静态资源一律带 `Cache-Control: no-cache, must-revalidate`。
+
+    浏览器仍然可以缓存，但每次使用前必须回服务端校验（ETag / Last-Modified 命中就 304，
+    不会白下载）。不加这个头时，新增或改名的 JS 模块会被旧缓存挡住：例如内联编辑 import 的
+    `vps-access.js` 取不到，整个页面的内联编辑都会失效，只能靠用户手动硬刷新。
+    """
+
+    async def get_response(self, path: str, scope):
+        response = await super().get_response(path, scope)
+        response.headers["Cache-Control"] = "no-cache, must-revalidate"
+        return response
+
+
 def create_app(
     cfg: AppConfig,
     store: Store,
@@ -156,7 +170,7 @@ def create_app(
         from src.web.routes import public_api as public_api_routes
         app.include_router(public_api_routes.router)
 
-    # 静态资源（CSS / JS）—— T7a 完成
-    app.mount("/static", StaticFiles(directory="src/web/static"), name="static")
+    # 静态资源（CSS / JS）—— T7a 完成；带 no-cache，避免旧缓存挡住新增的 JS 模块。
+    app.mount("/static", NoCacheStaticFiles(directory="src/web/static"), name="static")
 
     return app

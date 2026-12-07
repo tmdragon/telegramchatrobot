@@ -12,6 +12,7 @@ import pytest
 
 from src.models.project import Project
 from src.models.status import StatusCode
+from src.store.db import Store
 from src.web.cache import ProjectCache
 from src.web.refresher import BackgroundRefresher
 
@@ -177,119 +178,97 @@ async def test_multiple_changes_in_one_refresh():
 
 
 # ---------- status_changed_at 持久化 ----------
+#
+# 判定逻辑在 `Store.hydrate_project_state`；`BackgroundRefresher._hydrate_status_changed_at`
+# 只是转发过去。所以这里用**真 Store** 断言实际行为，而不是断言 mock 的调用次数——
+# 否则转发一次就把断言绕过去了，测试等于没测。
+
+def _real_store(tmp_path) -> Store:
+    store = Store(tmp_path / "state.db")
+    store.init_schema()
+    return store
+
 
 @pytest.mark.asyncio
-async def test_hydrate_first_seen_uses_fetched_at_and_persists():
+async def test_hydrate_first_seen_uses_fetched_at_and_persists(tmp_path):
     """首次见到：写入 project_state，时间为 fetch 给的时间。"""
-    sheet_repo = MagicMock()
-    mapping_repo = MagicMock()
-    store = MagicMock()  # 不预设
-    cfg = MagicMock()
-    cfg.spreadsheets = [MagicMock(id="ss1", name="项目主表")]
-    cache = ProjectCache()
-    refresher = _make_refresher(sheet_repo, mapping_repo, store, cfg, cache)
+    store = _real_store(tmp_path)
 
     initial = datetime(2026, 9, 20, 12, 0, tzinfo=timezone.utc)
     p = _make_project("PRJ-001", status=StatusCode.MAKING, status_changed_at=initial)
-    refresher._hydrate_status_changed_at([p])
+    store.hydrate_project_state([p])
 
-    # project_state 应被写入
-    store.upsert_project_state.assert_called_once_with(
-        "PRJ-001", StatusCode.MAKING.value, initial
-    )
-    # 首次见到 → 时间保持不变
+    # 首次见到 → 时间保持不变，并落库
     assert p.status_changed_at == initial
+    state = store.get_project_state("PRJ-001")
+    assert state[0] == StatusCode.MAKING.value
+    assert state[1] == initial
 
 
 @pytest.mark.asyncio
-async def test_hydrate_unchanged_status_uses_stored_time():
+async def test_hydrate_unchanged_status_uses_stored_time(tmp_path):
     """状态码未变：project 的 status_changed_at 被库里的旧时间覆盖。"""
-    sheet_repo = MagicMock()
-    mapping_repo = MagicMock()
-    store = MagicMock()
-    cfg = MagicMock()
-    cfg.spreadsheets = [MagicMock(id="ss1", name="项目主表")]
-    cache = ProjectCache()
-    refresher = _make_refresher(sheet_repo, mapping_repo, store, cfg, cache)
+    store = _real_store(tmp_path)
 
     stored_time = datetime(2026, 9, 18, 9, 0, tzinfo=timezone.utc)
-    store.get_project_state = MagicMock(return_value=(
-        StatusCode.MAKING.value, stored_time
-    ))
+    store.upsert_project_state("PRJ-001", StatusCode.MAKING.value, stored_time)
 
     fetched_at = datetime(2026, 9, 20, 12, 0, tzinfo=timezone.utc)
     p = _make_project("PRJ-001", status=StatusCode.MAKING, status_changed_at=fetched_at)
-    refresher._hydrate_status_changed_at([p])
+    store.hydrate_project_state([p])
 
     # status_changed_at 应该是 stored_time，而不是 fetched_at
     assert p.status_changed_at == stored_time
-    # 不应该再调 upsert（因为状态码没变）
-    store.upsert_project_state.assert_not_called()
+    # 状态码没变 → 库里的时间也不该被改写
+    assert store.get_project_state("PRJ-001")[1] == stored_time
 
 
 @pytest.mark.asyncio
-async def test_hydrate_status_changed_uses_new_time_and_updates():
-    """状态码变化：用新时间，并 upsert project_state。"""
-    sheet_repo = MagicMock()
-    mapping_repo = MagicMock()
-    store = MagicMock()
-    cfg = MagicMock()
-    cfg.spreadsheets = [MagicMock(id="ss1", name="项目主表")]
-    cache = ProjectCache()
-    refresher = _make_refresher(sheet_repo, mapping_repo, store, cfg, cache)
+async def test_hydrate_status_changed_uses_new_time_and_updates(tmp_path):
+    """状态码变化：用新时间，并更新 project_state。"""
+    store = _real_store(tmp_path)
 
     old_time = datetime(2026, 9, 18, 9, 0, tzinfo=timezone.utc)
-    store.get_project_state = MagicMock(return_value=(
-        StatusCode.MAKING.value, old_time  # 之前是 MAKING
-    ))
+    store.upsert_project_state("PRJ-001", StatusCode.MAKING.value, old_time)  # 之前是 MAKING
 
     new_time = datetime(2026, 9, 20, 12, 0, tzinfo=timezone.utc)
     p = _make_project("PRJ-001", status=StatusCode.CLIENT_REVIEW,
                       status_changed_at=new_time)  # 现在是 CLIENT_REVIEW
-    refresher._hydrate_status_changed_at([p])
+    store.hydrate_project_state([p])
 
-    # 时间应该是新时间
     assert p.status_changed_at == new_time
-    # upsert 被调，记录新状态
-    store.upsert_project_state.assert_called_once_with(
-        "PRJ-001", StatusCode.CLIENT_REVIEW.value, new_time
-    )
+    state = store.get_project_state("PRJ-001")
+    assert state[0] == StatusCode.CLIENT_REVIEW.value
+    assert state[1] == new_time
 
 
 @pytest.mark.asyncio
-async def test_hydrate_skips_projects_with_none_status():
-    sheet_repo = MagicMock()
-    mapping_repo = MagicMock()
-    store = MagicMock()
-    cfg = MagicMock()
-    cfg.spreadsheets = [MagicMock(id="ss1", name="项目主表")]
-    cache = ProjectCache()
-    refresher = _make_refresher(sheet_repo, mapping_repo, store, cfg, cache)
+async def test_hydrate_skips_projects_with_none_status(tmp_path):
+    store = _real_store(tmp_path)
 
     p = Project(
         project_id="PRJ-001", project_name=None, status=None,
         status_changed_at=None, status_history=[], sheets=[],
     )
-    refresher._hydrate_status_changed_at([p])
-    # status=None 时不调 upsert（payment 也 None 时不调）
-    store.upsert_project_state.assert_not_called()
+    store.hydrate_project_state([p])
+
+    # status=None（payment 也 None）时不写库
+    assert store.get_project_state("PRJ-001") is None
 
 
 @pytest.mark.asyncio
-async def test_refresh_now_uses_hydrated_status_changed_at_in_changes():
-    """refresh_now 返回的 changes 中的 Project 应该用持久化的 status_changed_at。"""
+async def test_refresh_now_uses_hydrated_status_changed_at_in_changes(tmp_path):
+    """refresh_now 之后 cache 里的 Project 应该用持久化的 status_changed_at。"""
+    store = _real_store(tmp_path)
+    stored_time = datetime(2026, 9, 18, 9, 0, tzinfo=timezone.utc)
+    store.upsert_project_state("PRJ-001", StatusCode.MAKING.value, stored_time)
+
     sheet_repo = MagicMock()
     mapping_repo = MagicMock()
-    store = MagicMock()
     cfg = MagicMock()
     cfg.spreadsheets = [MagicMock(id="ss1", name="项目主表")]
     cache = ProjectCache()
     refresher = _make_refresher(sheet_repo, mapping_repo, store, cfg, cache)
-
-    stored_time = datetime(2026, 9, 18, 9, 0, tzinfo=timezone.utc)
-    store.get_project_state = MagicMock(return_value=(
-        StatusCode.MAKING.value, stored_time
-    ))
 
     new_fetch = datetime(2026, 9, 20, 12, 0, tzinfo=timezone.utc)
     await _refresh(refresher, [_make_project("PRJ-001",

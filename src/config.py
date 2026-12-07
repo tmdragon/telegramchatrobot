@@ -39,20 +39,6 @@ class AppConfig:
     public_api_key: str = ""
     # Review API key for same-origin workflow mutations/reads.
     review_api_key: str = ""
-    # ---- 提审产物落地 ----
-    # 外部产物下载链接的令牌（所有项目共用）。空 = 产物落地不启用。
-    artifact_download_token: str = ""
-    # 项目 VPS 拉取接口模板；可用占位符 {base} {url} {token} {sha256} {filename}。
-    # VPS 侧接口还没定，所以做成可配置：改这一项就能适配实际接口。
-    artifact_pull_url_template: str = "{base}/pull?url={url}&sha256={sha256}&filename={filename}"
-    artifact_pull_method: str = "GET"
-    artifact_pull_timeout_seconds: int = 120
-    # 调用 VPS 拉取接口时附加的认证头（可留空）；同样支持上面的占位符。
-    artifact_pull_auth_header: str = ""
-    # VPS 侧落盘文件名；固定名 = 新版覆盖旧版。
-    artifact_target_filename: str = "latest.aab"
-    # 从 VPS 响应 JSON 里取实际 sha256 的字段名；留空 = 不解析响应。
-    artifact_pull_sha256_field: str = "sha256"
 
     def get_spreadsheet_by_role(self, role: str) -> SpreadsheetConfig | None:
         """按 role 查 spreadsheet 配置;不存在返回 None。"""
@@ -172,37 +158,5 @@ def load_config(secrets_path: Path, sheets_path: Path) -> AppConfig:
         review_api_key=(
             _env("CHECKGPROBOT_REVIEW_API_KEY")
             or secrets.get("review_api_key", "")
-        ),
-        # 提审产物落地：env 优先，secrets.yaml 兜底；模板/方法/文件名都有默认值。
-        artifact_download_token=(
-            _env("CHECKGPROBOT_ARTIFACT_DOWNLOAD_TOKEN")
-            or secrets.get("artifact_download_token", "")
-        ),
-        artifact_pull_url_template=(
-            _env("CHECKGPROBOT_ARTIFACT_PULL_URL_TEMPLATE")
-            or secrets.get(
-                "artifact_pull_url_template",
-                "{base}/pull?url={url}&sha256={sha256}&filename={filename}",
-            )
-        ),
-        artifact_pull_method=(
-            _env("CHECKGPROBOT_ARTIFACT_PULL_METHOD")
-            or secrets.get("artifact_pull_method", "GET")
-        ),
-        artifact_pull_timeout_seconds=int(
-            _env("CHECKGPROBOT_ARTIFACT_PULL_TIMEOUT_SECONDS")
-            or secrets.get("artifact_pull_timeout_seconds", 120)
-        ),
-        artifact_pull_auth_header=(
-            _env("CHECKGPROBOT_ARTIFACT_PULL_AUTH_HEADER")
-            or secrets.get("artifact_pull_auth_header", "")
-        ),
-        artifact_target_filename=(
-            _env("CHECKGPROBOT_ARTIFACT_TARGET_FILENAME")
-            or secrets.get("artifact_target_filename", "latest.aab")
-        ),
-        artifact_pull_sha256_field=(
-            _env("CHECKGPROBOT_ARTIFACT_PULL_SHA256_FIELD")
-            or secrets.get("artifact_pull_sha256_field", "sha256")
         ),
     )

@@ -65,6 +65,13 @@ class ReviewWorkflow:
         if len(configured) != 1:
             raise ReviewWorkflowError(409, "project must have exactly one configured VPS")
         field = configured[0]
+        # 分享链接过期了远程桌面就打不开，任务建了也没法推进：直接拦住，让人去表格里换一条。
+        # 只拦"明确已过期"；没写有效期（未知）不拦，单元格不完整也不拦——那两种情况由
+        # 详情页徽章提示，不在这里扩大拦截面。异常信息不回显单元格内容。
+        if self._vps_share_link_expired(field.value):
+            raise ReviewWorkflowError(
+                409, "VPS share link has expired; update vps_info in the project sheet"
+            )
         # vps_id 只依赖项目、列名和列号：行号会随表内插行变化，用它会让历史任务的引用失效。
         identity = f"{project_id}:{field.name}:{field.column_index}"
         vps_id = "vps-" + hashlib.sha256(identity.encode("utf-8")).hexdigest()[:24]
@@ -74,6 +81,16 @@ class ReviewWorkflow:
         task = ReviewTask(str(uuid.uuid4()), project_id, vps_id, "waiting_human", source, now, now)
         self.store.create_review_task(task)
         return task
+
+    @staticmethod
+    def _vps_share_link_expired(value) -> bool:
+        """单元格里的分享链接是否**明确**已过期；未知或解析不了都返回 False（不拦）。"""
+        from src.web.vps_info import VpsInfoError, is_expired, parse_vps_info
+
+        try:
+            return is_expired(parse_vps_info(value)) is True
+        except VpsInfoError:
+            return False
 
     def get_task(self, task_id: str) -> ReviewTask | None:
         return self.store.get_review_task(task_id)
