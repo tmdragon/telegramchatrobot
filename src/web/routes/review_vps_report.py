@@ -1,0 +1,117 @@
+"""VPS 结果回传接口（canary / report）。
+
+这两条路由**不走 review session**：调用方是项目 VPS 上的 ``curl.exe``，没有浏览器登录态。
+它们靠 :mod:`src.review.vps_report` 的一次性 HMAC 令牌鉴权，因此必须在 nginx 里单独放行
+（``auth_basic off``），否则 VPS 的 curl 会被 Basic Auth 挡在门外。
+
+安全约束（每一条都要守住）：
+
+- 令牌只在请求头里读，**不进日志、不进审计、不回显**。
+- 任务不存在与令牌无效回**同一个**响应，不泄露任务是否存在。
+- 响应体只有 ``{"ok": true}``，不回任何项目数据。
+- 令牌单次有效：同一枚令牌第二次出现一律当无效处理。
+"""
+from __future__ import annotations
+
+import json
+from urllib.parse import parse_qs
+
+from fastapi import APIRouter, HTTPException, Request
+
+from src.models.review import ReviewAudit
+from src.review.vps_report import KIND_CANARY, KIND_REPORT, TokenError, verify_token
+
+router = APIRouter(prefix="/api/review")
+
+_UNAUTHORIZED = "invalid vps report token"
+_MAX_BODY_BYTES = 4096
+
+
+def _registry(request: Request):
+    registry = getattr(request.app.state, "vps_report_registry", None)
+    if registry is None:
+        raise HTTPException(503, "vps report registry not configured")
+    return registry
+
+
+def _authorize(request: Request, task_id: str, kind: str) -> None:
+    """校验令牌并标记已消费。**任何失败都回同一句文案。**"""
+    secret = getattr(request.app.state, "vps_report_secret", "") or ""
+    token = request.headers.get("x-vps-report-token", "")
+    registry = _registry(request)
+    try:
+        verify_token(secret, task_id, kind, token)
+    except TokenError:
+        raise HTTPException(401, _UNAUTHORIZED) from None
+    if not registry.consume(token):
+        raise HTTPException(401, _UNAUTHORIZED)
+    store = getattr(request.app.state, "store", None)
+    if store is None or store.get_review_task(task_id) is None:
+        raise HTTPException(401, _UNAUTHORIZED)
+
+
+async def _read_fields(request: Request) -> dict[str, str]:
+    """VPS 用 ``curl -d`` 发的是表单；也接受 JSON。两种都解析不了就当空。"""
+    body = await request.body()
+    if not body or len(body) > _MAX_BODY_BYTES:
+        return {}
+    content_type = (request.headers.get("content-type") or "").lower()
+    text = body.decode("utf-8", errors="replace")
+    if "application/json" in content_type:
+        try:
+            data = json.loads(text)
+        except ValueError:
+            return {}
+        if not isinstance(data, dict):
+            return {}
+        return {str(k): str(v) for k, v in data.items() if v is not None}
+    parsed = parse_qs(text, keep_blank_values=False)
+    return {key: values[0] for key, values in parsed.items() if values}
+
+
+def _audit(request: Request, task_id: str, action: str) -> None:
+    """回执写审计（只追加）。**不写令牌、不写请求体原文。**"""
+    store = getattr(request.app.state, "store", None)
+    if store is None:
+        return
+    from datetime import datetime, timezone
+    from uuid import uuid4
+
+    store.append_review_audit(
+        ReviewAudit(
+            str(uuid4()),
+            task_id,
+            "vps-callback",
+            action,
+            datetime.now(timezone.utc),
+        )
+    )
+
+
+@router.post("/vps-canary/{task_id}")
+async def post_vps_canary(task_id: str, request: Request):
+    """输入通道自检：收到就说明敲进去的命令原样到了 VPS。"""
+    _authorize(request, task_id, KIND_CANARY)
+    _registry(request).deliver(task_id, KIND_CANARY, {"ok": True})
+    return {"ok": True}
+
+
+@router.post("/vps-report/{task_id}")
+async def post_vps_report(task_id: str, request: Request):
+    """下载结果回传：``size`` + ``sha256``，或 ``error``。"""
+    _authorize(request, task_id, KIND_REPORT)
+    fields = await _read_fields(request)
+
+    error = (fields.get("error") or "").strip()
+    if error:
+        payload: dict[str, object] = {"error": error[:200]}
+    else:
+        sha = (fields.get("sha256") or "").strip()
+        raw_size = (fields.get("size") or "").strip()
+        if not sha or not raw_size.isdigit():
+            raise HTTPException(400, "size and sha256 are required")
+        payload = {"size": int(raw_size), "sha256": sha}
+
+    _registry(request).deliver(task_id, KIND_REPORT, payload)
+    _audit(request, task_id, "vps_report_received")
+    return {"ok": True}
