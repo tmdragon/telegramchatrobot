@@ -1349,7 +1349,11 @@ a.chip:hover {
 .hash-refresh-btn:hover { background: var(--c-surface-3, #e8eaed); }
 .hash-refresh-btn:disabled { opacity: 0.5; cursor: wait; }
 
-/* AAB 下载地址区块：与 hash 区块同一套按钮外观，但事件单独绑（不能触发 hash 刷新）。 */
+/* 产物下载地址区块：与 hash 区块同一套按钮外观，但事件单独绑（不能触发 hash 刷新）。 */
+.artifact-link-hint { margin: 0; color: var(--c-text-muted); font-size: 13px; }
+/* AAB / APK 各一个独立区块，一种类型缺失不影响另一种。 */
+.artifact-link-block { display: flex; flex-direction: column; gap: var(--s-2); padding: var(--s-3); border: 1px solid var(--c-border-soft); border-radius: var(--r-md); }
+.artifact-link-block__title { margin: 0; font-size: 14px; }
 .artifact-link-btn { align-self: flex-start; padding: var(--s-1) var(--s-3); background: var(--c-surface-2); border: 1px solid var(--c-border-soft); border-radius: var(--r-md); cursor: pointer; }
 .artifact-link-btn:hover { background: var(--c-surface-3, #e8eaed); }
 .artifact-link-btn:disabled { opacity: 0.5; cursor: wait; }

@@ -79,13 +79,20 @@
     </div>
   </section>
 
-  {# AAB 下载地址：现场向 gp-packer 要，不落库、不写表格（链接是长期凭据） #}
+  {# 产物下载地址：现场向 gp-packer 要，不落库、不写表格（链接是长期凭据） #}
+  {# AAB 与 APK 各一个独立区块：一种类型缺失不影响另一种的展示与获取。 #}
   <section class="hash-section artifact-link-section" data-project-id="{{ project.project_id }}">
-    <h2 class="hash-section__title">📦 AAB 下载地址 (gp-packer-server)</h2>
+    <h2 class="hash-section__title">📦 产物下载地址 (gp-packer-server)</h2>
     <div class="hash-section__body">
-      <div class="hash-section__empty artifact-link-empty">未获取。点击下方按钮向 gp-packer-server 要一条公开下载链接（不落库、不写表格）。</div>
-      <div class="artifact-link-result" hidden></div>
-      <button class="artifact-link-btn" data-project-id="{{ project.project_id }}">🔗 获取下载地址</button>
+      <p class="artifact-link-hint">向 gp-packer-server 现场要公开下载链接（不落库、不写表格）。链接不过期、跨重建稳定。</p>
+      {% for artifact_type, artifact_label in [("aab", "AAB"), ("apk", "APK")] %}
+      <div class="artifact-link-block" data-artifact-type="{{ artifact_type }}">
+        <h3 class="artifact-link-block__title">{{ artifact_label }}</h3>
+        <div class="hash-section__empty artifact-link-empty">未获取。</div>
+        <div class="artifact-link-result" hidden></div>
+        <button class="artifact-link-btn" data-project-id="{{ project.project_id }}" data-artifact-type="{{ artifact_type }}">🔗 获取 {{ artifact_label }} 下载地址</button>
+      </div>
+      {% endfor %}
     </div>
   </section>
 
@@ -147,13 +154,12 @@
 </script>
 
 <script>
-  // AAB 下载地址按钮：现场向 gp-packer 要链接，不落库、不写表格。
+  // 产物下载地址按钮：现场向 gp-packer 要链接，不落库、不写表格。
   // 链接是长期凭据（持有即可无 token 下载），所以只渲染在当前页面，不写 localStorage、不进 URL。
+  // AAB / APK 各一个区块，按钮只影响自己区块内的结果与错误提示。
   (function () {
-    const btn = document.querySelector('.artifact-link-btn');
-    if (!btn) return;
-    const box = document.querySelector('.artifact-link-result');
-    const empty = document.querySelector('.artifact-link-empty');
+    const blocks = document.querySelectorAll('.artifact-link-block');
+    if (!blocks.length) return;
 
     function row(name, node) {
       const tr = document.createElement('tr');
@@ -187,7 +193,7 @@
       return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
     }
 
-    function render(data) {
+    function render(box, empty, data) {
       box.textContent = '';
       const table = document.createElement('table');
       table.className = 'sheet-table';
@@ -224,38 +230,46 @@
       if (empty) empty.hidden = true;
     }
 
-    btn.addEventListener('click', async (ev) => {
-      ev.preventDefault();
-      const pid = btn.dataset.projectId;
-      if (!pid || btn.disabled) return;
-      btn.disabled = true;
-      const original = btn.textContent;
-      btn.textContent = '⏳ 获取中…';
-      try {
-        const r = await fetch(`/api/projects/${encodeURIComponent(pid)}/artifact-link?type=aab`, {
-          method: 'POST',
-          headers: { 'Accept': 'application/json' },
-        });
-        const data = await r.json().catch(() => ({}));
-        if (!r.ok) {
+    blocks.forEach((block) => {
+      const btn = block.querySelector('.artifact-link-btn');
+      const box = block.querySelector('.artifact-link-result');
+      const empty = block.querySelector('.artifact-link-empty');
+      if (!btn || !box) return;
+      const kind = (btn.dataset.artifactType || 'aab').toLowerCase();
+
+      btn.addEventListener('click', async (ev) => {
+        ev.preventDefault();
+        const pid = btn.dataset.projectId;
+        if (!pid || btn.disabled) return;
+        btn.disabled = true;
+        const original = btn.textContent;
+        btn.textContent = '⏳ 获取中…';
+        try {
+          const r = await fetch(
+            `/api/projects/${encodeURIComponent(pid)}/artifact-link?type=${encodeURIComponent(kind)}`,
+            { method: 'POST', headers: { 'Accept': 'application/json' } },
+          );
+          const data = await r.json().catch(() => ({}));
+          if (!r.ok) {
+            box.hidden = true;
+            if (empty) {
+              empty.hidden = false;
+              empty.textContent = `获取失败：${data.detail || r.statusText}`;
+            }
+            return;
+          }
+          render(box, empty, data);
+        } catch (e) {
           box.hidden = true;
           if (empty) {
             empty.hidden = false;
-            empty.textContent = `获取失败：${data.detail || r.statusText}`;
+            empty.textContent = `网络错误：${e.message}`;
           }
-          return;
+        } finally {
+          btn.disabled = false;
+          btn.textContent = original;
         }
-        render(data);
-      } catch (e) {
-        box.hidden = true;
-        if (empty) {
-          empty.hidden = false;
-          empty.textContent = `网络错误：${e.message}`;
-        }
-      } finally {
-        btn.disabled = false;
-        btn.textContent = original;
-      }
+      });
     });
   })();
 </script>

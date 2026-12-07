@@ -167,7 +167,7 @@ def test_artifact_link_maps_unexpected_error_to_500():
 
 # ---------- 页面 ----------
 
-def test_project_detail_page_offers_the_button():
+def test_project_detail_page_offers_a_button_per_artifact_type():
     from src.models.project import Field, Project, SheetView
     from src.models.status import StatusCode
     from src.web.cache import ProjectCache
@@ -193,7 +193,12 @@ def test_project_detail_page_offers_the_button():
     r = TestClient(app).get("/project/KL-1090")
 
     assert r.status_code == 200
-    assert "artifact-link-btn" in r.text
-    assert "获取下载地址" in r.text
+    # AAB 与 APK 各一个按钮，各自带上自己的类型（JS 靠它决定 ?type=）
+    assert r.text.count('class="artifact-link-btn"') == 2
+    assert 'data-artifact-type="aab"' in r.text
+    assert 'data-artifact-type="apk"' in r.text
+    assert "获取 AAB 下载地址" in r.text
+    assert "获取 APK 下载地址" in r.text
     # 按钮不能带 hash 刷新的类，否则点一下会顺带触发 hash 刷新
-    assert 'class="hash-refresh-btn artifact-link-btn"' not in r.text
+    assert "hash-refresh-btn artifact-link-btn" not in r.text
+    assert "artifact-link-btn hash-refresh-btn" not in r.text
