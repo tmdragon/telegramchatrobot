@@ -21,6 +21,7 @@ from src.config import AppConfig
 from src.sheets.repo import SheetRepo
 from src.sheets.mapping_repo import MappingRepo
 from src.store.db import Store
+from src.store.notify_log import NotifyLog
 from src.web.artifact_links import describe_expiry
 from src.web.filters import humanize_duration, payment_badge, status_badge
 from src.web.vps_info import describe_access
@@ -53,6 +54,7 @@ def create_app(
     admin_chat_id: Optional[int] = None,
     admin_broadcast_chats: Optional[list[str]] = None,
     broadcast_cfg: Optional[object] = None,
+    notify_log: Optional[NotifyLog] = None,
 ) -> FastAPI:
     """构造并返回 FastAPI 应用实例。
 
@@ -123,6 +125,9 @@ def create_app(
     app.state.bot_service = bot_service
     app.state.scheduler = scheduler
     app.state.admin_chat_id = admin_chat_id
+    # 内部管理群 chat_id 列表(scheduler.yaml 的 admin_broadcast_chats)。
+    # 通知接口的异常告警要往管理员群发(匹配不到项目 / AD 冲突时)。
+    app.state.admin_broadcast_chats = list(admin_broadcast_chats or [])
     from src.web.cache import ProjectCache
     from src.web.review_workflow import ReviewWorkflow
     app.state.cache = ProjectCache()
@@ -134,6 +139,27 @@ def create_app(
     # 没配 = 整套路由不存在(外部访问 404),避免"忘了配还对外开着"。
     raw_key = getattr(cfg, "public_api_key", "")
     app.state.public_api_key = raw_key.strip() if isinstance(raw_key, str) else ""
+    # 通知接口(/api/v1/notify):独立一把 KEY。
+    raw_notify_key = getattr(cfg, "notify_api_key", "")
+    app.state.notify_api_key = (
+        raw_notify_key.strip() if isinstance(raw_notify_key, str) else ""
+    )
+    app.state.notify_dedup_window_seconds = int(
+        getattr(cfg, "notify_dedup_window_seconds", 600) or 600
+    )
+    if notify_log is None:
+        db_path = getattr(store, "db_path", None)
+        if db_path is not None:
+            try:
+                notify_log = NotifyLog(db_path)
+            except Exception:
+                notify_log = None
+    if notify_log is not None:
+        try:
+            notify_log.init_schema()
+        except Exception:
+            notify_log = None
+    app.state.notify_log = notify_log
     app.state.review_api_key = getattr(cfg, "review_api_key", "")
     if not isinstance(app.state.review_api_key, str):
         app.state.review_api_key = ""
@@ -169,6 +195,11 @@ def create_app(
     if app.state.public_api_key:
         from src.web.routes import public_api as public_api_routes
         app.include_router(public_api_routes.router)
+
+    # 通知接口:只有配了 notify_api_key 才注册(同 /api/v1 的安全约定)。
+    if app.state.notify_api_key:
+        from src.web.routes import notify_api as notify_api_routes
+        app.include_router(notify_api_routes.router)
 
     # 静态资源（CSS / JS）—— T7a 完成；带 no-cache，避免旧缓存挡住新增的 JS 模块。
     app.mount("/static", NoCacheStaticFiles(directory="src/web/static"), name="static")

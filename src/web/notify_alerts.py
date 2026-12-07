@@ -1,0 +1,125 @@
+"""通知接口的异常告警：发管理员群。
+
+两种告警：
+1. 匹配不到项目 → 告警管理员群（通知没落地，人工去补项目或修调用方）
+2. AD 信息冲突 → 不发客户群，只告警管理员群（让技术排查调用方）
+
+告警目标群取 scheduler.yaml 的 admin_broadcast_chats（内部管理群）；
+没配管理群时回退到 admin_chat_id（管理员私聊），保证告警不丢。
+告警本身也走去重：同一条通知反复重试不会把管理群刷屏。
+"""
+from __future__ import annotations
+
+import asyncio
+import logging
+from datetime import datetime, timezone
+from typing import Optional
+
+from src.bot.notify_templates import render_ad_conflict_alert, render_unmatched_alert
+
+log = logging.getLogger(__name__)
+
+ALERT_PREFIX_UNMATCHED = "alert:unmatched:"
+ALERT_PREFIX_AD_CONFLICT = "alert:ad-conflict:"
+
+
+def admin_targets(app) -> list[str]:
+    """告警目标 chat_id（管理群优先，回退管理员私聊）。
+
+    admin_chat_id 可能是 0（secrets.yaml 里"0"表示没配管理员私聊），
+    这时要跳过 —— 发到 chat 0 会被 Telegram 拒收，白白失败一次。
+    """
+    targets = []
+    for cid in getattr(app.state, "admin_broadcast_chats", None) or []:
+        cid = str(cid).strip()
+        if cid and cid not in targets:
+            targets.append(cid)
+    if not targets:
+        admin_chat_id = getattr(app.state, "admin_chat_id", None)
+        # 0 / None / 负数都不是有效 chat_id
+        if admin_chat_id and int(admin_chat_id) > 0:
+            targets.append(str(admin_chat_id))
+    return targets
+
+
+async def _send_alert(app, text: str, *, key: str) -> list[str]:
+    """发一条告警到管理员群。返回实际送达的 chat_id 列表。
+
+    发送失败不抛 —— 告警失败不应该把调用方的原始错误盖掉。
+    """
+    bot_service = getattr(app.state, "bot_service", None)
+    if bot_service is None:
+        return []
+    targets = admin_targets(app)
+    if not targets:
+        log.warning("no admin chat configured; notify alert dropped")
+        return []
+
+    notify_log = getattr(app.state, "notify_log", None)
+    window = int(getattr(app.state, "notify_dedup_window_seconds", 600))
+    if notify_log is not None:
+        try:
+            dup = await asyncio.to_thread(notify_log.is_duplicate, key, window)
+            if dup:
+                return []
+        except Exception:  # noqa: BLE001
+            log.exception("notify alert dedup check failed")
+
+    sent: list[str] = []
+    for chat_id in targets:
+        ok = False
+        error: Optional[str] = None
+        try:
+            await bot_service.send_message(chat_id, text)
+            sent.append(chat_id)
+            ok = True
+        except Exception as e:  # noqa: BLE001
+            error = f"{type(e).__name__}: {e}"
+            log.exception("notify alert send failed to %s", chat_id)
+        if notify_log is not None:
+            try:
+                await asyncio.to_thread(
+                    notify_log.record,
+                    dedup_key=key,
+                    notify_id=None,
+                    project_id="",
+                    chat_id=chat_id,
+                    success=ok,
+                    error=error,
+                )
+            except Exception:  # noqa: BLE001
+                log.exception("notify alert log failed")
+    return sent
+
+
+async def alert_unmatched(app, *, project_id, package_name, apk_url, now=None) -> list[str]:
+    """匹配不到项目 → 告警管理员群。返回送达的 chat_id。"""
+    now = now or datetime.now(timezone.utc)
+    text = render_unmatched_alert(
+        project_id=project_id,
+        package_name=package_name,
+        apk_url=apk_url,
+        now=now,
+    )
+    key = ALERT_PREFIX_UNMATCHED + "|".join(
+        str(x or "") for x in (project_id, package_name, apk_url)
+    )
+    return await _send_alert(app, text, key=key)
+
+
+async def alert_ad_conflict(
+    app, *, project, request_ad_info: Optional[str], now=None
+) -> list[str]:
+    """AD 信息冲突 → 告警管理员群（不发客户群）。返回送达的 chat_id。"""
+    now = now or datetime.now(timezone.utc)
+    text = render_ad_conflict_alert(
+        project_id=project.project_id,
+        project_name=project.project_name,
+        sheet_ad_info=project.adjust_key,
+        request_ad_info=request_ad_info,
+        now=now,
+    )
+    key = ALERT_PREFIX_AD_CONFLICT + "|".join(
+        str(x or "") for x in (project.project_id, project.adjust_key, request_ad_info)
+    )
+    return await _send_alert(app, text, key=key)
