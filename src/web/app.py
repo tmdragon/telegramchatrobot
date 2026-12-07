@@ -139,6 +139,16 @@ def create_app(
         app.state.review_api_key = ""
     app.state.review_api_key = app.state.review_api_key.strip()
 
+    # VPS 结果回传（提审自动化）：一次性 HMAC 令牌鉴权，不走 review session。
+    # 令牌密钥没配 = 回传接口一律 401，worker 也不会发命令（见 src/review/worker.py）。
+    from src.review.vps_report import ReportRegistry
+
+    app.state.vps_report_registry = ReportRegistry()
+    raw_report_secret = getattr(cfg, "review_vps_report_secret", "")
+    app.state.vps_report_secret = (
+        raw_report_secret.strip() if isinstance(raw_report_secret, str) else ""
+    )
+
     # Jinja2 环境（autoescape 默认 on：.html/.xml/.htm；这里强制 on 更稳）
     templates = Jinja2Templates(directory=TEMPLATES_DIR)
     templates.env.autoescape = True
@@ -163,6 +173,8 @@ def create_app(
     app.include_router(api_routes.router)
     from src.web.routes import review as review_routes
     app.include_router(review_routes.router)
+    from src.web.routes import review_vps_report as review_vps_report_routes
+    app.include_router(review_vps_report_routes.router)
     from src.web.routes import review_pages as review_pages_routes
     app.include_router(review_pages_routes.router)
 

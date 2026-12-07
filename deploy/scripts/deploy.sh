@@ -33,6 +33,16 @@ fi
 echo "=== pip install ==="
 .venv/bin/pip install -r requirements.txt
 
+echo "=== 提审自动化：Chromium ==="
+# 只在浏览器还没装时下载（约 150MB），避免每次升级都重拉。
+# 没开 review_worker_enabled 的话这一步装完就闲置，不影响现有功能。
+if [[ ! -d "${HOME}/.cache/ms-playwright" ]]; then
+    .venv/bin/playwright install --with-deps chromium
+    echo "✅ Chromium 已安装"
+else
+    echo "ℹ Chromium 已存在，跳过"
+fi
+
 echo "=== 同步 systemd unit ==="
 # unit 里的 CHECKGPROBOT_UI_PORT 决定应用听哪个端口，代码更新不会自动带过去
 cp deploy/systemd/checkgprobot.service /etc/systemd/system/checkgprobot.service

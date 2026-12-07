@@ -39,6 +39,12 @@ class AppConfig:
     public_api_key: str = ""
     # Review API key for same-origin workflow mutations/reads.
     review_api_key: str = ""
+    # 提审自动化 worker：默认关。开了才注册定时任务，服务器上还要装 Playwright + Chromium。
+    review_worker_enabled: bool = False
+    # VPS 回调用哪个公网地址（VPS 上的 curl 要能直连），例如 https://gplove.me
+    review_callback_base_url: str = ""
+    # VPS 回执的一次性令牌密钥；空 = 回传接口一律 401、worker 不发命令。
+    review_vps_report_secret: str = ""
 
     def get_spreadsheet_by_role(self, role: str) -> SpreadsheetConfig | None:
         """按 role 查 spreadsheet 配置;不存在返回 None。"""
@@ -158,5 +164,19 @@ def load_config(secrets_path: Path, sheets_path: Path) -> AppConfig:
         review_api_key=(
             _env("CHECKGPROBOT_REVIEW_API_KEY")
             or secrets.get("review_api_key", "")
+        ),
+        review_worker_enabled=(
+            (_env("CHECKGPROBOT_REVIEW_WORKER_ENABLED") or "").lower()
+            in {"1", "true", "yes", "on"}
+            if _env("CHECKGPROBOT_REVIEW_WORKER_ENABLED") is not None
+            else bool(secrets.get("review_worker_enabled", False))
+        ),
+        review_callback_base_url=(
+            _env("CHECKGPROBOT_REVIEW_CALLBACK_BASE_URL")
+            or secrets.get("review_callback_base_url", "")
+        ),
+        review_vps_report_secret=(
+            _env("CHECKGPROBOT_REVIEW_VPS_REPORT_SECRET")
+            or secrets.get("review_vps_report_secret", "")
         ),
     )
