@@ -137,6 +137,34 @@ def main(argv: list[str] | None = None) -> int:
     refresher = BackgroundRefresher(repo, mapping_repo, store, cfg, cache)
     scheduler = build_scheduler(broadcast_svc, scheduler_cfg, refresher=refresher) if bot_service is not None else None
 
+    # 提审自动化 worker（默认关）。开了才注册定时任务；服务器上还要装 Playwright + Chromium。
+    # registry 必须和路由共用同一个实例：worker 等回执、路由投递回执。
+    from src.review.vps_report import ReportRegistry
+
+    vps_report_registry = ReportRegistry()
+    review_worker = None
+    if cfg.review_worker_enabled:
+        from src.review.worker import ReviewWorker
+        from src.web.review_workflow import ReviewWorkflow
+
+        if not cfg.review_vps_report_secret or not cfg.review_callback_base_url:
+            print("[review-worker] 缺 review_vps_report_secret / review_callback_base_url，不启动")
+        elif gp_packer_client is None:
+            print("[review-worker] gp-packer 没配置，拿不到下载链接，不启动")
+        else:
+            review_worker = ReviewWorker(
+                workflow=ReviewWorkflow(store, cache),
+                cache=cache,
+                gp_packer_client=gp_packer_client,
+                callback_base_url=cfg.review_callback_base_url,
+                report_secret=cfg.review_vps_report_secret,
+                registry=vps_report_registry,
+            )
+            print("[review-worker] 已启用（串行，每 60 秒扫一次）")
+    from src.scheduler.jobs import add_review_worker_job
+
+    scheduler = add_review_worker_job(scheduler, review_worker)
+
     app = create_app(
         cfg=cfg,
         store=store,
@@ -152,6 +180,8 @@ def main(argv: list[str] | None = None) -> int:
     )
     app.state.cache = cache
     app.state.review_workflow.cache = cache
+    # 与 worker 共用同一个回执登记处（create_app 里先建了一个占位实例）。
+    app.state.vps_report_registry = vps_report_registry
     app.state.broadcast_svc = broadcast_svc
     app.state.refresher = refresher  # 复用 scheduler 用的同一个实例
     app.state.scheduler_cfg = scheduler_cfg  # 商店监测手动触发用

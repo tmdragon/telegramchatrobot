@@ -1,4 +1,8 @@
-# Google Play 提审发布：官方 API 优先、浏览器人工兜底 — 分阶段实施计划
+# Google Play 提审发布：项目 VPS 远程桌面自动化 — 分阶段实施计划
+
+> **2026-12-08 方向变更**：官方 Play Developer API 路线已被用户否决（多账号关联风险更高），改为在项目 VPS 的远程桌面里做浏览器自动化。
+> 文件名里的 `api-first` 是历史遗留，不重命名（避免打断引用）；当前方向以 §8 为准。
+> 属已否决 API 路线的章节（§1.4 的 `edits.*` 步骤表、§1.5 的 edit 生命周期条款、§3、§4 阶段 1/2、§5 的 `src/play_api/` 与 `google-api-python-client`）**保留原文仅作记录，不再实施**。
 
 - 日期：2026-12-05
 - 适用分支：`feature/play-review-helper`（工作树 `D:\soft\checkGPRobot\.worktrees\play-review-helper`）
@@ -7,18 +11,20 @@
 
 ## 0. 目标与边界
 
-目标：把"提审发布"做成后台编排的任务流。官方 Google Play Developer API 负责能自动化的部分；Play Console 网页只作为人工兜底入口；高风险动作必须人工审批并留痕。
+目标：把"提审发布"做成后台编排的任务流；高风险动作必须人工审批并留痕。能自动化的部分由自动化负责，范围以 §8 的方向变更为准：2026-12-08 起，远程桌面内的下载校验与 Play Console 上传在项目 VPS 的浏览器里驱动，不再走官方 API。
+
+2026-12-08 定下的实施范围：自动化**到 AAB 下载 + SHA256 校验为止**；Play Console 上传与提交审核保持人工（上传步骤置 `blocked_human`，任务回 `waiting_human`）。官方 API 路线否决的理由：多账号关联风险更高，且 Google API Usage Instructions 禁止用 API 做"替别人上传发布"的服务。
 
 明确不做：
 
 - 不自动填写 Google 账号、密码、MFA。
 - 不导入、不保存、不转发已登录浏览器的 cookie。
-- 不驱动已登录的 Play Console 表单（CDP / WebDriver / DOM 脚本）。
+- 不驱动已登录的 Google 页面，唯一例外是项目 VPS 浏览器内的 Play Console 上传（2026-12-08 方向变更，见 §8）。
 - 不调用 Play Console 的私有 RPC。
 - 不自动接受协议、声明等具有法律意义的文本。
 - 不用代理或指纹隔离去规避 Google 的账号关联判定；账号关系在 Play Console 的 Associated developer accounts 里如实申报。
 
-依据：Google APIs 服务条款第 2.c 条（只能按该 API 文档描述的方式访问 API，不得伪装或掩盖身份）；官方没有公开页面明确允许或禁止对 Play Console 做浏览器自动化，因此浏览器只做人工兜底。
+依据：Google APIs 服务条款第 2.c 条（只能按该 API 文档描述的方式访问 API，不得伪装或掩盖身份）——这条约束的是官方 API 路线，而该路线因多账号关联风险已被否决（见 §8）。对 Play Console 做浏览器自动化，官方没有公开页面明确允许或禁止，**属于不确定而非明确违规**；因此保留「提交审核前人工审批」这一层闸门。
 
 ---
 
@@ -74,12 +80,26 @@
 | 9 | `commit` | 提交 edit（是否送审） | `edits.commit` | 是 |
 | 10 | `human_console` | API 覆盖不到的操作：创建应用、政策表单、身份/支付/税务 | 人工 | 是 |
 
+> 上表是**已否决的官方 API 路线**（`edits.*` 全部不再实施），保留仅作记录。
+
+当前实际步骤序列（2026-12-08 已实现，见 `src/review/worker.py`）：
+
+| # | step_key | 动作 | 执行方 |
+|---|---|---|---|
+| 1 | `resolve_inputs` | 校验回调配置，取 `vps_info` 原值与 gp-packer 带签名下载链接 | worker 自动 |
+| 2 | `open_remote_desktop` | Playwright 打开分享页、填访问密码、进远程桌面、等画布就绪 | worker 自动 |
+| 3 | `download_aab_on_vps` | canary 自检 → 在 VPS 的 PowerShell 里 `curl.exe` 下载 AAB → 回传 size/sha256 | worker 自动 |
+| 4 | `verify_sha256` | 比对回执里的 size 与 SHA256 与后台权威值 | worker 自动 |
+| 5 | `upload_to_play_console` | Play Console 上传 | **人工**（`ready → blocked_human`） |
+| 6 | `submit_for_review` | 提交审核 | **人工** |
+
 ### 1.5 幂等与重放
 
 - 任务幂等键：`(project_id, package_name, version_code, artifact_sha256, target_track)`；同键重复创建返回已有任务，不再新建（现状是每次调用都新建 UUID 任务）。
 - 可重放：`bundles_upload`、`listings_update`、`details_update`、`tracks_update`，在同一 edit 生命周期内。
 - 不可自动重放：`commit`。网络结果不确定时转 `waiting_human`，由人确认后再提交。
 - 未 commit 的 edit 会过期；并发 edit 冲突按官方并发说明处理：https://developers.google.com/android-publisher/concurrency-considerations
+- 上面关于 edit 生命周期与 `commit` 重放的条款属已否决的 API 路线。当前实现：worker 失败落 `failed` 且**不自动重试**，要重来得人工新建任务。
 
 ---
 
@@ -110,7 +130,9 @@
 
 ---
 
-## 3. API 接入前置条件
+## 3. API 接入前置条件（官方 API 路线，已否决，不实施）
+
+> 本节整节属已否决的官方 API 路线，保留仅作记录。不要按本节去建 Cloud 项目或服务账号。
 
 ### 3.1 账号与权限
 
@@ -190,7 +212,9 @@
 
 阶段 0 结果（2026-12-05）：提审相关 104 项通过；全量 6 failed / 652 passed，与基线（同一分支提交 `35a75ed`，6 failed / 590 passed）失败项完全相同，净增 62 项通过，无新增失败。
 
-### 阶段 1：只读 API 接入
+### 阶段 1：只读 API 接入（已否决，不实施）
+
+> 属已否决的官方 API 路线，保留仅作记录。
 
 目标：确认凭据与权限正确，不产生任何写操作。
 
@@ -202,7 +226,9 @@
 
 验收：mock 契约测试通过；测试账号完成一次真实只读调用；错误映射单测覆盖 401/403/404。
 
-### 阶段 2：写入 API + 审批闸门
+### 阶段 2：写入 API + 审批闸门（已否决，不实施）
+
+> 属已否决的官方 API 路线，保留仅作记录。审批闸门本身仍然有效：提交审核前的人工审批不变。
 
 目标：API 完成上传与提交，高风险步骤先审批。
 
@@ -221,15 +247,15 @@
 
 ### 阶段 3：人工兜底入口
 
-目标：API 覆盖不到的操作变成"待办 + 人工回填"，完全不碰浏览器自动化。
+目标：自动化覆盖不到的操作变成"待办 + 人工回填"。创建应用、政策表单、身份/支付/税务、特殊声明仍然完全人工，不做浏览器驱动。
 
 改动：
 
 - `human_console` 步骤生成待办清单：创建应用、政策表单、身份/支付/税务、特殊声明。
 - 后台提供回填入口，记录人工完成的证据（备注或人工上传的截图路径）。
-- 不写任何 CDP / WebDriver / DOM 驱动代码；不导入 cookie；不自动接受协议。
+- 除项目 VPS 浏览器内的 Play Console 上传外，不写任何 CDP / WebDriver / DOM 驱动代码；不导入 cookie；不自动接受协议。
 
-验收：待办生成与回填链路单测；人工回填后任务能继续推进；代码库内不存在浏览器自动化实现。
+验收：待办生成与回填链路单测；人工回填后任务能继续推进；浏览器自动化实现只出现在提审自动化模块里，且不导入 cookie、不自动接受协议。
 
 ### 阶段 4：机器人命令扩展
 
@@ -269,18 +295,31 @@
 | `src/web/routes/review_pages.py` | 会话鉴权；审批与审计页面 |
 | `src/bot/commands.py` | `/review_approve`、`/review_cancel` |
 | `src/config.py` | Play 账号配置（env 优先） |
-| `src/play_api/`（新增） | 服务账号客户端、错误映射、edits 适配器 |
-| `requirements.txt` | `google-api-python-client`（必要时 `google-auth-oauthlib`） |
+| `src/play_api/`（新增） | 服务账号客户端、错误映射、edits 适配器（**已否决，不实施**） |
+| `requirements.txt` | `google-api-python-client`（必要时 `google-auth-oauthlib`）（**已否决，不实施**） |
 | `tests/unit/test_review_store.py` 等 | 状态机、审批、审计、幂等的单测与集成测试 |
+
+当前实现（2026-12-08，**未提交、未推送**）：
+
+| 文件 | 作用 |
+|---|---|
+| `src/review/vps_report.py` | 一次性 HMAC 令牌（TTL 1800s，时钟偏差容忍 120s）+ 进程内回执登记处 |
+| `src/review/remote_desktop.py` | Playwright 驱动 kuniaovps 远程桌面：开桌面、按像素判断控制台、逐字符敲命令 |
+| `src/review/worker.py` | 串行领取任务、6 步推进、canary 自检、校验、失败落 `failed` |
+| `src/web/routes/review_vps_report.py` | `POST /api/review/vps-canary/{task_id}`、`POST /api/review/vps-report/{task_id}` |
+| `src/config.py` | `review_worker_enabled`（默认 false）、`review_callback_base_url`、`review_vps_report_secret` |
+| `src/scheduler/jobs.py` | `add_review_worker_job`（每 60 秒，`max_instances=1`） |
+| `requirements.txt` | `playwright`、`Pillow` |
+| `deploy/nginx/*.conf` | `location /api/review/vps-` 段 `auth_basic off`（**部署时需手动同步到服务器**） |
 
 ---
 
 ## 6. 风险
 
-- **政策不确定**：Play Console 浏览器自动化没有官方明确许可或禁止的条文；因此浏览器只做人工兜底，不做自动化驱动。**（已被 2026-12-07 的方向变更推翻，见 §8）**
+- **政策不确定**：Play Console 浏览器自动化没有官方明确许可或禁止的条文。2026-12-08 起浏览器自动化已采用，但范围严格限定：只驱动项目 VPS 的远程桌面与其中的 PowerShell；Play Console 上传仍为人工；不碰 Google 账号、密码、MFA、cookie。提交审核前的人工审批闸门保留。
 - **账号关联**：如实申报账号关系；每个账号各自合规；不共用签名密钥、支付资料、身份验证文件。不要把"脚本跑在 VPS 上"当成规避关联的手段。
-- **重复提交**：`commit` 不自动重放；网络不确定时转人工确认。
-- **凭据泄漏**：服务账号 key 只在后端；审计与日志不记录令牌、密钥、cookie。
+- **重复提交**：`commit` 不自动重放；网络不确定时转人工确认。（`commit` 属已否决的 API 路线；当前实现是失败落 `failed` 不自动重试。）
+- **凭据泄漏**：服务账号 key 只在后端；审计与日志不记录令牌、密钥、cookie。（当前实现里对应的是回执令牌密钥 `review_vps_report_secret`，同样只放后端。）
 - **测试基线**：已实测确认。分支提交 `35a75ed`（阶段 0 改动前）为 6 failed / 590 passed；阶段 0 改动后为 6 failed / 652 passed。6 项失败（`tests/test_bot_service.py` 2 项、`tests/test_refresher_diff.py` 4 项）在两侧完全相同，与提审模块无关，属于既有问题。`final-fix-report.md` 里的 583 passed 是更早的数字。
 
 ---
@@ -291,9 +330,9 @@
 - [ ] 幂等：同键重复创建不产生新任务；`commit` 不自动重放。
 - [ ] 审批：高风险动作无审批不执行；产物或请求体变化后审批失效；`decided_by` 可追溯到具体操作人。
 - [ ] 审计：状态转移、API 调用、审批决定都有记录，且只追加。
-- [ ] 凭据：服务账号 key 不出现在代码库、前端、日志、审计中。
-- [ ] API：测试账号完成一次完整 edits 流程；失败场景都有明确状态与审计。
-- [ ] 人工兜底：待办清单与回填可用；代码库内无浏览器自动化实现。**（已被 2026-12-07 的方向变更推翻，见 §8）**
+- [ ] 凭据：服务账号 key 不出现在代码库、前端、日志、审计中。（当前对应回执令牌密钥。）
+- [ ] API：测试账号完成一次完整 edits 流程；失败场景都有明确状态与审计。**（官方 API 路线，已否决，不实施）**
+- [ ] 人工兜底：待办清单与回填可用；代码库内的浏览器自动化只出现在 `src/review/`（远程桌面 + PowerShell 下载校验），不导入 cookie、不自动接受协议；Play Console 上传自动化**尚未实现**。
 - [ ] 机器人：客户群不能审批、不能跨项目查询；审批与取消写审计。
 - [ ] 文档与运维：按 README 能从零跑通；备份脚本覆盖新表。
 
@@ -308,6 +347,7 @@
 - 自动化操作远程桌面服务商（kuniaovps 分享链接）的页面及其中的浏览器，可能违反其服务条款；涉及 Play Console 的自动化另有政策不确定性。
 - 远程桌面里的浏览器是嵌套浏览器，只能靠注入鼠标键盘驱动，稳定性差。VPS 若有 SSH，直接在 VPS 上下载会稳得多。**（实测结论见 §8.1：SSH 不可行，但在 VPS 内用 PowerShell + curl 下载同样稳，且不需要嵌套浏览器。）**
 - 分享链接带 key 与访问密码且会过期；自动访问意味着自动填写访问密码。
+- **2026-12-08 明确的边界**：允许在项目 VPS 的浏览器内驱动 Play Console 上传；其余「明确不做」原样保留（不填 Google 账号密码与 MFA、不导入转发 cookie、不调私有 RPC、不自动接受协议、不用代理或指纹隔离规避关联判定、账号关系如实申报）。Play Console 上传自动化**尚未实现**，当前上传仍为人工；已验证的只有远程桌面 + PowerShell 下载校验这条链路。
 - 产物下载地址用户选择"完全公开"：未上架的包体可被任何人下载。
 
 阻塞项：下载地址目前拿不到。`POST /api/projects/{id}/refresh-hash` 只返回 `appid_canonical` / `hash_key` / `jks_sha256` / `jks_size` / `main_activity`（`src/web/routes/api.py:428-435`），`properties` 只取 `keyhash` / `hashKey`（`api.py:376-377`）。需要 gp-packer-server 增加返回下载地址的接口；在此之前可用项目表的 `artifact_url` 列（已实现识别）手工填写。**（已解除，见 §8.1。）**
@@ -342,3 +382,46 @@
 - **静态资源 `Cache-Control: no-cache, must-revalidate`**（`src/web/app.py` 的 `NoCacheStaticFiles`）：新增或改名的 JS 模块不再被旧缓存挡住。
 - **清理死代码**：`src/web/artifact_staging.py`、`src/config.py` 的 7 个 `artifact_*` 字段、`tests/unit/test_artifact_staging.py`（`httpx` 保留，见上）。
 - **修掉 6 项长期失败的基线测试**：`tests/test_bot_service.py` 两项与 `tests/test_refresher_diff.py` 四项都是**测试过时**——前者还在断言 PTB 自带的 `updater.start_polling()`（早已改成自有 polling 循环），后者还在断言 refresher 内联的 hydrate 逻辑（早已迁到 `Store.hydrate_project_state`）。测试已改成断言当前设计，其中 hydrate 几项改用真 Store，避免"转发一次就把断言绕过去"。
+
+### 8.2 方向再变更与实现（2026-12-08，用户明确决定）
+
+**官方 Play Developer API 路线被否决**，理由是多账号关联风险更高，且 Google API Usage Instructions 禁止用 API 做"替别人上传发布"的服务。改为 VPS + 浏览器自动化。
+
+用户拍板的四个选择：
+
+1. Play Console 上传**先留人工**，自动化到校验为止。
+2. worker **串行**，一次只跑一个任务。
+3. 用户**自己去 Play Console 的 Associated developer accounts 如实申报账号关系**（只能人工做）。
+4. 结果用 **VPS 上的 `curl` POST 回后台**，不读屏、不 OCR。
+
+配套边界：自动化**永不碰 Google 登录**（不填账号密码与 MFA、不导 cookie）；VPS 浏览器保持长期登录（频繁重登更像异常）。
+
+探针结论（v1–v7，全部跑完）：headless Chromium 能驱动 kuniaovps 网页远程桌面，地基成立。
+
+- 画布 1600×1024，是 **2D 上下文**（不是 WebGL）→ 不需要 GPU 参数、不需要 Xvfb。**仅在 Windows 本机验证，Ubuntu 服务器未实测。**
+- 操作必须发生在**第二个标签页**：输完访问密码落到控制面板页，点「进入远程」新开标签页，画布在那儿；守在控制面板页等画布会 60 秒超时。
+- 可靠配方：填访问密码 → 点「进入远程」抓新标签页 → 等画布且页面文字不再有「唤醒中/正在连接」→ 截图按像素找 PowerShell 深蓝底 `#012456` 判断控制台在不在 → 不在才点任务栏图标（桌面矩形相对坐标 `(0.0775, 0.9795)`）→ 点深蓝像素质心拿焦点 → `Ctrl+Space` 关输入法 → 逐字符敲（`delay=120`）→ 回车。
+- 五个坑（全部实测）：① VPS 上微软拼音在中文模式会吃掉带 Shift 字符之后的字母，回车也被吞，`Ctrl+Space` 能关且跨会话保持；② `Ctrl+Space` 是**双向开关**，不能盲按；③ 剪贴板粘贴不可用（客户端不桥接浏览器剪贴板，两次 `Ctrl+V` 都贴不进去）；④ 控制台已开着且是活动窗口时点它的任务栏图标 = **最小化**；⑤ 桌面几何会变（出现过黑边缩放），坐标必须每次从截图重新量。
+- 控制台检测阈值：深蓝像素占比 `< 0.05` 视为没开（实测开着约 0.14–0.76，最小化 0.00；阈值设 0.15 会误判）。
+- VPS 能直连后台域名（返回 401，是 nginx Basic Auth，不是应用）。
+- 远程页与控制面板页全程有 401/404/403 console 报错，未挡住任何一步，判定非致命但**未逐个查证**。
+
+canary 自检（解决 `Ctrl+Space` 双向开关）：先敲一条只带令牌的 curl，收到回执才继续；收不到就按一次 `Ctrl+Space` 再试，三次尝试覆盖输入法开/关两种状态。
+
+领取规则：任务 `waiting_human` 且**零步骤**，且同项目没有别的任务已经开过工（防重复任务把同一台 VPS 跑好几遍）；按创建时间从旧到新；失败落 `failed` 不自动重试。
+
+回传接口：一次性 HMAC 令牌（`<issued_at>.<base64url(HMAC-SHA256(secret, "task_id|kind|issued_at"))>`，TTL 1800s，时钟偏差容忍 120s），令牌只在 `X-Vps-Report-Token` 请求头里读；令牌无效、已用过、任务不存在回**同一句** `invalid vps report token`；响应体只有 `{"ok": true}`；令牌不进日志、审计、响应体。
+
+配置项（`config/secrets.yaml` 或同名环境变量）：`review_worker_enabled`（**默认 false**）、`review_callback_base_url`、`review_vps_report_secret`。缺密钥或回调地址时 worker 不启动。
+
+部署前置（Agent 无法部署，需人工执行）：
+
+- `deploy/scripts/deploy.sh` **不同步** `deploy/nginx/*.conf` 模板：`location /api/review/vps-` 的 `auth_basic off` 段要**手动**加到 `/etc/nginx/sites-available/checkgprobot`，否则 VPS 的 curl 被 Basic Auth 挡在门外，canary 永远回不来。
+- `deploy.sh` 会在 `/root/.cache/ms-playwright` 不存在时 `playwright install --with-deps chromium`。
+- 启用前先在 `/review` 清掉不想跑的积压任务：worker 会按创建时间从旧到新逐个跑掉 `waiting_human` 零步骤任务。
+
+未完成 / 未验证：
+
+- **Ubuntu 服务器上的 headless 未实测**（只在 Windows 本机验证过）。
+- **Play Console 上传自动化尚未实现**，当前上传仍为人工。
+- 本节所述代码**未提交、未推送**；服务器仍跑旧版本，worker 默认关闭。

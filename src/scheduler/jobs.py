@@ -113,6 +113,40 @@ def build_scheduler(
     return scheduler
 
 
+# === 提审自动化 worker ===
+# 串行：max_instances=1 保证同一时刻只有一个任务在跑（worker 内部还有一把锁双保险）。
+REVIEW_WORKER_INTERVAL_SECONDS = 60
+
+
+def add_review_worker_job(scheduler, review_worker):
+    """把提审 worker 挂到 scheduler 上；scheduler 为 None（没起 bot）时新建一个。
+
+    返回要交给 ``create_app`` 的 scheduler——lifespan 只负责启动/关闭一个。
+    """
+    if review_worker is None:
+        return scheduler
+    if scheduler is None:
+        scheduler = AsyncIOScheduler()
+    scheduler.add_job(
+        _review_worker_wrapper,
+        trigger=IntervalTrigger(seconds=REVIEW_WORKER_INTERVAL_SECONDS),
+        args=(review_worker,),
+        id="review-worker",
+        replace_existing=True,
+        max_instances=1,
+        coalesce=True,
+    )
+    return scheduler
+
+
+async def _review_worker_wrapper(review_worker) -> None:
+    """定时入口：跑一个任务。异常不能冒到 scheduler，否则 job 会被摘掉。"""
+    try:
+        await review_worker.run_once()
+    except Exception:  # noqa: BLE001
+        log.exception("review-worker: run_once 崩了")
+
+
 async def _online_check_wrapper(
     refresher: "BackgroundRefresher",
     broadcast_svc: "BroadcastSvc",

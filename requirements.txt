@@ -10,3 +10,7 @@ python-multipart>=0.0.9,<1.0
 httpx>=0.26,<0.29
 APScheduler>=3.10,<4.0
 pytest-asyncio>=1.0,<1.2
+# 提审自动化 worker 用（review_worker_enabled 打开时才真正需要）。
+# 装完还要跑 `playwright install chromium`——见 deploy/scripts/deploy.sh。
+playwright>=1.40,<2.0
+Pillow>=10.0,<12.0

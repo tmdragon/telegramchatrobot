@@ -1,0 +1,221 @@
+"""Playwright 驱动 kuniaovps 网页远程桌面。
+
+实测（2026-12-08，Windows headless Chromium）得到的配方与坑，**每一条都是踩出来的**：
+
+- 输完访问密码后落到的是**控制面板页**，点「进入远程」会**新开第二个标签页**，画布在那儿；
+  守在控制面板页等画布会 60 秒超时。
+- 画布是 **2D 上下文**（不是 WebGL），headless 直接跑，不需要 Xvfb / GPU 参数。
+- 桌面可能被黑边缩放进画布，**坐标必须每次从截图重新量**，不能写死。
+- PowerShell 控制台是深蓝底（``#012456``）：按像素判断它在不在。
+  **已经开着且是活动窗口时，点它的任务栏图标 = 最小化**，所以要先判断再决定点不点。
+- VPS 上的微软拼音会吃掉带 Shift 的字符之后的字母，回车也会被输入法组合吞掉；
+  ``Ctrl+Space`` 能关掉它，但它是**双向开关**，所以由调用方用 canary 判断要不要按。
+- 网页客户端**不桥接浏览器剪贴板**，命令只能靠键盘敲（实测两次 Ctrl+V 都贴不进去）。
+
+本模块只负责「把屏幕操作做对」，不负责判断命令是否成功——那由回传接口负责。
+"""
+from __future__ import annotations
+
+import io
+from dataclasses import dataclass
+
+VIEWPORT = {"width": 1600, "height": 1024}
+
+# 任务栏 PowerShell 图标在「桌面矩形」里的相对位置（满屏 1600x1024 上量到 124,1003）。
+PS_ICON_REL = (0.0775, 0.9795)
+
+# 深蓝像素占比低于这个值就认为控制台没开。
+# 实测：控制台开着约 0.14–0.76，最小化时 0.00；0.05 能把两者分开。
+CONSOLE_NAVY_RATIO = 0.05
+
+_PASSWORD_WAIT_MS = 5000
+_POPUP_TIMEOUT_MS = 30000
+_CANVAS_TIMEOUT_MS = 60000
+_READY_ROUNDS = 12
+_READY_ROUND_WAIT_MS = 5000
+
+
+class RemoteDesktopError(Exception):
+    """远程桌面这一侧出了状况。**消息里不许带分享链接、key、访问密码。**"""
+
+
+@dataclass(frozen=True)
+class DesktopState:
+    """一次截图的分析结果。"""
+
+    rect: tuple[int, int, int, int]  # 桌面在画布里的矩形 (x0, y0, x1, y1)
+    navy_ratio: float
+    console_point: tuple[int, int] | None  # 控制台正文里一个可点的点
+
+
+def _is_navy(px: tuple[int, int, int]) -> bool:
+    r, g, b = px
+    return r < 90 and g < 90 and 40 < b < 160 and b > r + 25
+
+
+def analyse(png_bytes: bytes) -> DesktopState:
+    """从截图里量出桌面矩形、控制台深蓝占比、以及控制台正文里一个可点的点。"""
+    from PIL import Image  # 延迟导入：没装 Pillow 时只有真正跑自动化才会报错
+
+    image = Image.open(io.BytesIO(png_bytes)).convert("RGB")
+    width, height = image.size
+
+    minx, miny, maxx, maxy = width, height, -1, -1
+    for y in range(0, height, 4):
+        for x in range(0, width, 4):
+            r, g, b = image.getpixel((x, y))
+            if max(r, g, b) > 30:
+                minx, miny = min(minx, x), min(miny, y)
+                maxx, maxy = max(maxx, x), max(maxy, y)
+    rect = (minx, miny, maxx + 1, maxy + 1) if maxx >= 0 else (0, 0, width, height)
+
+    hits: list[tuple[int, int]] = []
+    total = 0
+    for y in range(rect[1], rect[3], 8):
+        for x in range(rect[0], rect[2], 8):
+            total += 1
+            if _is_navy(image.getpixel((x, y))):
+                hits.append((x, y))
+    if not hits:
+        return DesktopState(rect, 0.0, None)
+    hits.sort()
+    return DesktopState(rect, len(hits) / max(total, 1), hits[len(hits) // 2])
+
+
+class RemoteDesktop:
+    """一次远程桌面会话。用 ``async with`` 打开，退出时关掉浏览器。"""
+
+    def __init__(self, share_url: str, password: str, *, headless: bool = True) -> None:
+        self._share_url = share_url
+        self._password = password
+        self._headless = headless
+        self._pw = None
+        self._browser = None
+        self._context = None
+        self._page = None
+
+    async def __aenter__(self) -> "RemoteDesktop":
+        from playwright.async_api import async_playwright
+
+        self._pw = await async_playwright().start()
+        self._browser = await self._pw.chromium.launch(
+            headless=self._headless,
+            args=["--window-size=1600,1024", "--disable-gpu-sandbox"],
+        )
+        self._context = await self._browser.new_context(viewport=VIEWPORT)
+        self._page = await self._context.new_page()
+        return self
+
+    async def __aexit__(self, *exc_info) -> None:
+        # 关不掉不该盖掉真正的错误，所以各自吞掉异常。
+        if self._browser is not None:
+            try:
+                await self._browser.close()
+            except Exception:  # noqa: BLE001
+                pass
+        if self._pw is not None:
+            try:
+                await self._pw.stop()
+            except Exception:  # noqa: BLE001
+                pass
+        self._page = self._context = self._browser = self._pw = None
+
+    @property
+    def page(self):
+        if self._page is None:
+            raise RemoteDesktopError("远程桌面会话还没打开")
+        return self._page
+
+    # ---------- 打开远程桌面 ----------
+
+    async def open(self) -> None:
+        """分享页 → 填访问密码 → 点「进入远程」→ 抓**第二个标签页** → 等画布就绪。"""
+        page = self.page
+        await page.goto(self._share_url, wait_until="domcontentloaded")
+        await page.wait_for_timeout(3000)
+
+        password_box = page.locator("input[type=password]")
+        if await password_box.count() == 0:
+            raise RemoteDesktopError("分享页上没有密码输入框")
+        await password_box.first.fill(self._password)
+        await page.wait_for_timeout(500)
+
+        confirm = page.get_by_role("button", name="确 认")
+        if await confirm.count() == 0:
+            confirm = page.locator("button").filter(has_text="确")
+        if await confirm.count() == 0:
+            raise RemoteDesktopError("分享页上没有确认按钮")
+        await confirm.first.click()
+        await page.wait_for_timeout(_PASSWORD_WAIT_MS)
+
+        enter = page.get_by_role("button", name="进入远程")
+        if await enter.count() == 0:
+            raise RemoteDesktopError("控制面板上没有「进入远程」按钮")
+
+        try:
+            async with self._context.expect_page(timeout=_POPUP_TIMEOUT_MS) as popup_info:
+                await enter.first.click()
+            remote = await popup_info.value
+            await remote.wait_for_load_state("domcontentloaded")
+        except Exception as exc:  # noqa: BLE001
+            # 不退回控制面板页：画布不在那儿，退回去只会白等 60 秒。
+            raise RemoteDesktopError("没等到远程桌面标签页") from exc
+        self._page = remote
+        await remote.wait_for_timeout(4000)
+
+        canvas = remote.locator("canvas")
+        try:
+            await canvas.first.wait_for(state="visible", timeout=_CANVAS_TIMEOUT_MS)
+        except Exception as exc:  # noqa: BLE001
+            raise RemoteDesktopError("远程桌面画布没出现") from exc
+
+        for _ in range(_READY_ROUNDS):
+            await remote.wait_for_timeout(_READY_ROUND_WAIT_MS)
+            text = await remote.evaluate("() => document.body.innerText")
+            if "唤醒中" not in text and "正在连接" not in text:
+                break
+
+    # ---------- 控制台 ----------
+
+    async def state(self) -> DesktopState:
+        return analyse(await self.screenshot())
+
+    async def _click_rel(self, rect: tuple[int, int, int, int], rel: tuple[float, float]) -> None:
+        x = rect[0] + (rect[2] - rect[0]) * rel[0]
+        y = rect[1] + (rect[3] - rect[1]) * rel[1]
+        await self.page.mouse.click(int(x), int(y))
+
+    async def ensure_console(self) -> DesktopState:
+        """保证 PowerShell 控制台可见并拿到焦点。
+
+        控制台已经开着且是活动窗口时，点它的任务栏图标会把它**最小化**，
+        所以先按像素判断；只有真没开才点图标。点完还不开就再点一次（把最小化的拉回来）。
+        """
+        state = await self.state()
+        if state.navy_ratio < CONSOLE_NAVY_RATIO or state.console_point is None:
+            await self._click_rel(state.rect, PS_ICON_REL)
+            await self.page.wait_for_timeout(6000)
+            state = await self.state()
+        if state.navy_ratio < CONSOLE_NAVY_RATIO or state.console_point is None:
+            await self._click_rel(state.rect, PS_ICON_REL)
+            await self.page.wait_for_timeout(6000)
+            state = await self.state()
+        if state.navy_ratio < CONSOLE_NAVY_RATIO or state.console_point is None:
+            raise RemoteDesktopError("PowerShell 控制台没起来")
+
+        await self.page.mouse.click(*state.console_point)
+        await self.page.wait_for_timeout(1500)
+        return state
+
+    # ---------- 输入 ----------
+
+    async def type_command(self, text: str, *, delay: int = 120) -> None:
+        """逐字符敲命令。延时是必须的：太快会丢字。"""
+        await self.page.keyboard.type(text, delay=delay)
+        await self.page.wait_for_timeout(1200)
+
+    async def press(self, key: str) -> None:
+        await self.page.keyboard.press(key)
+
+    async def screenshot(self) -> bytes:
+        return await self.page.screenshot()
