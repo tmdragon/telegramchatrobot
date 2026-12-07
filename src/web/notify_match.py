@@ -1,13 +1,15 @@
 """通知接口的项目匹配规则。
 
-外部服务器给的标识不一定准，所以按"越确定越优先"的顺序试：
+对外契约：**只按 project_id 匹配**。
+包名、广告信息都不需要对方传 —— 后台按项目编号在项目列表里定位到项目后，
+包名和 AD 信息都从后台表里取。
 
+匹配顺序（越确定越优先）：
 1. project_id 精确匹配（trim + 忽略大小写）
-2. package_name 精确匹配（trim + 忽略大小写）
-3. project_id 子串匹配（唯一命中才接受）
-4. package_name 子串匹配（唯一命中才接受）
+2. project_id 子串匹配（唯一命中才接受）
 
 模糊命中多个 → ambiguous（返回候选，不擅自挑一个）。
+对方多传了 package_name 时，只做一致性交叉校验：
 两个标识精确命中了不同项目 → conflict（数据不一致，宁可报错也不发错群）。
 """
 from __future__ import annotations
@@ -22,7 +24,7 @@ class MatchResult:
 
     Attributes:
         project: 命中的项目；没命中是 None。
-        mode: 命中方式（project_id_exact / package_name_exact / ...）。
+        mode: 命中方式（project_id_exact / project_id_fuzzy / ...）。
         candidates: 模糊匹配命中的多个候选编号（ambiguous 时非空）。
     """
 
@@ -57,28 +59,22 @@ def _exact_by_project_id(projects: list[Project], query: str) -> Optional[Projec
 
 
 def _exact_by_package(projects: list[Project], query: str) -> Optional[Project]:
+    """只用于一致性交叉校验，不作为匹配依据。"""
     q = _norm(query)
     if not q:
         return None
     return next((p for p in projects if _norm(p.package_name) == q), None)
 
 
-def _fuzzy(projects: list[Project], query: str, attr: str) -> list[tuple[Project, str]]:
-    """子串命中 (项目, 命中字段)。
-
-    命中字段有两个：查询串可能是编号也可能是包名，调用方给不准时
-    两种都试。返回值带上命中的是哪个字段，便于响应里回显匹配依据。
-    """
+def _fuzzy_by_project_id(projects: list[Project], query: str) -> list[Project]:
+    """项目编号子串命中（唯一命中才接受）。"""
     q = _norm(query)
     if not q:
         return []
-    out: list[tuple[Project, str]] = []
-    for p in projects:
-        if q in _norm(p.project_id):
-            out.append((p, "project_id"))
-        elif q in _norm(p.package_name):
-            out.append((p, "package_name"))
-    return sorted(out, key=lambda item: item[0].project_id)
+    return sorted(
+        (p for p in projects if q in _norm(p.project_id)),
+        key=lambda p: p.project_id,
+    )
 
 
 def match_project(
@@ -87,12 +83,18 @@ def match_project(
     project_id: Optional[str] = None,
     package_name: Optional[str] = None,
 ) -> MatchResult:
-    """在项目列表里定位调用方指的那个项目。"""
-    if not project_id and not package_name:
+    """在项目列表里定位调用方指的那个项目。
+
+    Args:
+        projects: 后台项目列表。
+        project_id: 项目编号（必填，唯一标识）。
+        package_name: 兼容字段 —— 对方不需要传；传了只做一致性交叉校验。
+    """
+    if not (project_id or "").strip():
         return MatchResult(mode="no_identifier")
 
     # 两个标识都给了，且精确命中不同项目 → 数据不一致
-    if project_id and package_name:
+    if package_name:
         by_pid = _exact_by_project_id(projects, project_id)
         by_pkg = _exact_by_package(projects, package_name)
         if by_pid is not None and by_pkg is not None and by_pid.project_id != by_pkg.project_id:
@@ -101,32 +103,14 @@ def match_project(
                 candidates=[by_pid.project_id, by_pkg.project_id],
             )
 
-    if project_id:
-        hit = _exact_by_project_id(projects, project_id)
-        if hit is not None:
-            return MatchResult(project=hit, mode="project_id_exact")
+    hit = _exact_by_project_id(projects, project_id)
+    if hit is not None:
+        return MatchResult(project=hit, mode="project_id_exact")
 
-    if package_name:
-        hit = _exact_by_package(projects, package_name)
-        if hit is not None:
-            return MatchResult(project=hit, mode="package_name_exact")
-
-    if project_id:
-        hits = _fuzzy(projects, project_id, "project_id")
-        if len(hits) == 1:
-            return MatchResult(project=hits[0][0], mode=f"{hits[0][1]}_fuzzy")
-        if len(hits) > 1:
-            return MatchResult(
-                mode="ambiguous", candidates=[p.project_id for p, _ in hits]
-            )
-
-    if package_name:
-        hits = _fuzzy(projects, package_name, "package_name")
-        if len(hits) == 1:
-            return MatchResult(project=hits[0][0], mode=f"{hits[0][1]}_fuzzy")
-        if len(hits) > 1:
-            return MatchResult(
-                mode="ambiguous", candidates=[p.project_id for p, _ in hits]
-            )
+    hits = _fuzzy_by_project_id(projects, project_id)
+    if len(hits) == 1:
+        return MatchResult(project=hits[0], mode="project_id_fuzzy")
+    if len(hits) > 1:
+        return MatchResult(mode="ambiguous", candidates=[p.project_id for p in hits])
 
     return MatchResult(mode="not_found")

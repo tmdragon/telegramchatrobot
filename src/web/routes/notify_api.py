@@ -26,19 +26,25 @@ router = APIRouter(prefix="/api/v1/notify", tags=["notify"])
 class NotifyBody(BaseModel):
     """通知请求体。
 
-    标识字段（project_id / package_name）至少给一个；
-    apk_url 必填 —— 表里没有 APK 下载地址列，只能由调用方给。
+    对外契约（合作方技术看的就是这个）：
+    - **project_id 必填** —— 唯一的项目标识，后台按它在项目列表里定位项目。
+    - **apk_url 必填** —— 表里没有 APK 下载地址列，只能由调用方给。
+    - 包名 / 广告信息 **不需要对方传** —— 后台按 project_id 自己从项目列表取，
+      对方就算传了也不作为消息里的取值来源。
+    - machine_configured 表里没有这一列，只能由调用方给（不传显示"未知"）。
     """
 
     project_id: Optional[str] = Field(
-        default=None, description="项目编号，如 WW-001；可省略"
+        default=None, description="项目编号，如 WW-001（必填，唯一标识）"
     )
     package_name: Optional[str] = Field(
-        default=None, description="包名，如 com.gggame.towerup；可省略"
+        default=None,
+        description="包名（兼容字段，不需要传；传了只做一致性校验，不用于匹配）",
     )
     apk_url: str = Field(description="APK 下载地址（必填）")
     ad_info: Optional[str] = Field(
-        default=None, description="广告信息；不传则取表里的 ADJUST KEY"
+        default=None,
+        description="广告信息（兼容字段，不需要传；消息里的 AD 一律取后台表里的值）",
     )
     machine_configured: Optional[bool] = Field(
         default=None, description="机器是否配置完成；不传显示未知"
@@ -61,7 +67,7 @@ async def notify_project(request: Request, body: NotifyBody):
 
     状态码：
     - 200 发送成功（或因重复被跳过，仍返回 200 + deduped=true）
-    - 400 apk_url 缺失 / 没有任何标识字段
+    - 400 apk_url 缺失 / project_id 缺失
     - 401 KEY 缺失或不匹配
     - 404 项目不存在 / 项目没有关联客户群
     - 409 匹配到多个项目，或两个标识指向不同项目
