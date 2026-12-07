@@ -15,12 +15,17 @@ import logging
 from datetime import datetime, timezone
 from typing import Optional
 
-from src.bot.notify_templates import render_ad_conflict_alert, render_unmatched_alert
+from src.bot.notify_templates import (
+    render_ad_conflict_alert,
+    render_gp_notify_alert,
+    render_unmatched_alert,
+)
 
 log = logging.getLogger(__name__)
 
 ALERT_PREFIX_UNMATCHED = "alert:unmatched:"
 ALERT_PREFIX_AD_CONFLICT = "alert:ad-conflict:"
+ALERT_PREFIX_GP_NOTIFY = "alert:gp-notify:"
 
 
 def admin_targets(app) -> list[str]:
@@ -121,5 +126,18 @@ async def alert_ad_conflict(
     )
     key = ALERT_PREFIX_AD_CONFLICT + "|".join(
         str(x or "") for x in (project.project_id, project.adjust_key, request_ad_info)
+    )
+    return await _send_alert(app, text, key=key)
+
+
+async def alert_gp_notify_failed(app, *, project_id: str, error: str, now=None) -> list[str]:
+    """给 gp-packer-server 发通知失败 → 告警管理员群。
+
+    项目已经创建成功,这条告警只说明"对方没收到通知",不影响创建结果。
+    """
+    now = now or datetime.now(timezone.utc)
+    text = render_gp_notify_alert(project_id=project_id, error=error, now=now)
+    key = ALERT_PREFIX_GP_NOTIFY + "|".join(
+        str(x or "") for x in (project_id, error)
     )
     return await _send_alert(app, text, key=key)

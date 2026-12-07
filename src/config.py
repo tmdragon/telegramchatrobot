@@ -43,6 +43,16 @@ class AppConfig:
     notify_api_key: str = ""
     # 通知去重窗口(秒):同一 dedup_key 在窗口内成功发过就跳过。
     notify_dedup_window_seconds: int = 600
+    # --- gp-packer-server 的「App ID 变更通知」---
+    # 创建项目成功后,后台自动给对方发一条 POST /api/v1/notifications。
+    # 复用 gp_packer_token(同一把 Bearer token);发失败不影响项目创建。
+    gp_packer_notify_enabled: bool = True
+    # kvs 里放哪些字段(只放有值的)。对方文档:kvs 只放变化的字段,没有就 {}。
+    gp_packer_notify_kvs_fields: list[str] = field(
+        default_factory=lambda: ["project_name", "package_name"]
+    )
+    # message 自由文本模板,{project_id} 会被替换;空 = 不带 message。
+    gp_packer_notify_message: str = "checkGPRobot 后台创建项目 {project_id}"
     # Review API key for same-origin workflow mutations/reads.
     review_api_key: str = ""
 
@@ -65,6 +75,19 @@ def _env(name: str) -> str | None:
         return None
     val = val.strip()
     return val if val else None
+
+
+def _env_bool(name: str, default: bool) -> bool:
+    """环境变量里的布尔开关:1/true/yes/on = True,0/false/no/off = False,其余用默认值."""
+    raw = os.environ.get(name)
+    if raw is None:
+        return bool(default)
+    raw = raw.strip().lower()
+    if raw in ("1", "true", "yes", "on"):
+        return True
+    if raw in ("0", "false", "no", "off"):
+        return False
+    return bool(default)
 
 
 def write_scheduler_config(path: Path, cfg: BroadcastConfig) -> None:
@@ -168,6 +191,20 @@ def load_config(secrets_path: Path, sheets_path: Path) -> AppConfig:
         notify_dedup_window_seconds=int(
             _env("CHECKGPROBOT_NOTIFY_DEDUP_WINDOW_SECONDS")
             or secrets.get("notify_dedup_window_seconds", 600)
+        ),
+        # gp-packer 的 App ID 变更通知:env 优先,secrets.yaml 兜底
+        gp_packer_notify_enabled=_env_bool(
+            "CHECKGPROBOT_GP_PACKER_NOTIFY_ENABLED",
+            secrets.get("gp_packer_notify_enabled", True),
+        ),
+        gp_packer_notify_kvs_fields=list(
+            secrets.get("gp_packer_notify_kvs_fields", ["project_name", "package_name"])
+            or []
+        ),
+        gp_packer_notify_message=str(
+            secrets.get("gp_packer_notify_message", "checkGPRobot 后台创建项目 {project_id}")
+            if _env("CHECKGPROBOT_GP_PACKER_NOTIFY_MESSAGE") is None
+            else _env("CHECKGPROBOT_GP_PACKER_NOTIFY_MESSAGE")
         ),
         review_api_key=(
             _env("CHECKGPROBOT_REVIEW_API_KEY")

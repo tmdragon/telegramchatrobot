@@ -1516,6 +1516,13 @@ async def post_project(request: Request, body: NewProjectBody):
         log.exception("append_row failed for new project %s", pid)
         raise HTTPException(status_code=502, detail=f"sheet append failed: {e}")
 
+    # 2.5 项目已创建成功(sheet 已写入)→ 通知 gp-packer-server
+    #     后台任务里发,不阻塞本请求;发失败只记日志 + 告警管理员群,
+    #     绝不回滚已创建的项目。
+    from src.web.gp_notify import schedule_project_created_notify
+
+    notify_task = schedule_project_created_notify(app, project_id=pid, values=values)
+
     # 3. mapping(可选)
     if body.mapping is not None:
         mapping = MappingModel(
@@ -1563,4 +1570,6 @@ async def post_project(request: Request, body: NewProjectBody):
         "mapping_chat_id": body.mapping.chat_id if body.mapping else None,
         "amount": body.amount,
         "reconciliation_warning": reconciliation_warning,
+        # gp-packer 通知:scheduled = 已在后台排队发送;skipped = 没发(未启用/未配置 token)
+        "gp_notify": "scheduled" if notify_task is not None else "skipped",
     }

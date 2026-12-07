@@ -22,6 +22,7 @@ from src.sheets.repo import SheetRepo
 from src.sheets.mapping_repo import MappingRepo
 from src.store.db import Store
 from src.store.notify_log import NotifyLog
+from src.store.gp_notify_log import GpNotifyLog
 from src.web.artifact_links import describe_expiry
 from src.web.filters import humanize_duration, payment_badge, status_badge
 from src.web.vps_info import describe_access
@@ -160,6 +161,17 @@ def create_app(
         except Exception:
             notify_log = None
     app.state.notify_log = notify_log
+
+    # gp-packer 通知发送记录:创建项目后给对方发通知的结果(成功/失败都记)。
+    gp_notify_log = None
+    db_path = getattr(store, "db_path", None)
+    if db_path is not None:
+        try:
+            gp_notify_log = GpNotifyLog(db_path)
+            gp_notify_log.init_schema()
+        except Exception:
+            gp_notify_log = None
+    app.state.gp_notify_log = gp_notify_log
     app.state.review_api_key = getattr(cfg, "review_api_key", "")
     if not isinstance(app.state.review_api_key, str):
         app.state.review_api_key = ""
