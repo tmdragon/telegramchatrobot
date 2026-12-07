@@ -59,6 +59,7 @@
       <button type="submit">创建任务</button>
     </form>
     <p>创建只记录待人工处理任务，不会连接 VPS 或访问 Play Console。</p>
+    <p>任务建好后状态是「等待人工」，意思是这条任务已经登记、等人来启动：<strong>在对话里把项目编号（如 KL-1090）或这条任务 ID 发给 Agent</strong>，Agent 认领后按步骤执行，并把进度回写到本页。执行过程中需要你亲自做的只有两处：远程桌面分享页的访问密码，以及在 Play Console 里上传 AAB、提交审核。</p>
     <h2>最近任务</h2>
     {% if tasks %}<table><thead><tr><th>任务 ID</th><th>项目</th><th>状态</th><th>来源</th><th>创建时间</th></tr></thead><tbody>{% for task in tasks %}<tr><td>{{ task.task_id }}</td><td>{{ task.project_id }}</td><td>{{ task.status }}</td><td>{{ task.source }}</td><td>{{ task.created_at.isoformat() }}</td></tr>{% endfor %}</tbody></table>{% else %}<p>暂无任务。</p>{% endif %}
   </section>
@@ -82,11 +83,25 @@
   </section>
 </main>
 <script>
+  const message = document.getElementById('review-message');
+  // 「最近任务」「任务明细」是服务端渲染的：建完任务不重载，新任务就不会出现在页面上。
+  // 提示先存进 sessionStorage，重载后原样放回并滚回表单，否则刷新完就什么都不剩。
+  const PENDING_KEY = 'cgr.reviewPendingMessage';
+  try {
+    const pending = sessionStorage.getItem(PENDING_KEY);
+    if (pending) {
+      sessionStorage.removeItem(PENDING_KEY);
+      message.textContent = JSON.parse(pending);
+      message.scrollIntoView({ block: 'start' });
+    }
+  } catch (error) {
+    // sessionStorage 不可用（隐私模式等）只影响这条提示，不影响建任务。
+  }
+
   for (const form of document.querySelectorAll('#task-form')) {
     form.addEventListener('submit', async (event) => {
       event.preventDefault();
       const values = Object.fromEntries(new FormData(form));
-      const message = document.getElementById('review-message');
       // 增强后的下拉默认不选任何项目；没选就提交只会得到一条 422，不如在这里说清楚。
       if (!values.project_id) {
         message.textContent = '请先搜索并选择一个项目。';
@@ -100,7 +115,19 @@
         });
         const result = await response.json();
         if (!response.ok) throw new Error(result.detail || '请求失败');
-        message.textContent = `任务 ${result.task_id} 已创建，状态：${result.status}。`;
+        const text = `任务 ${result.task_id} 已创建，状态：${result.status}。下一步：把项目编号或这条任务 ID 发给 Agent，Agent 认领后开始执行。`;
+        let stored = false;
+        try {
+          sessionStorage.setItem(PENDING_KEY, JSON.stringify(text));
+          stored = true;
+        } catch (error) {
+          // 存不了就退化成只显示提示，任务本身已经落库。
+        }
+        if (stored) {
+          location.reload();
+        } else {
+          message.textContent = `${text}（刷新本页可在「最近任务」里看到它）`;
+        }
       } catch (error) {
         message.textContent = error.message;
       }

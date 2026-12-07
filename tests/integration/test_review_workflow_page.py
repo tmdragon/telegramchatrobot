@@ -83,3 +83,35 @@ def test_review_page_loads_picker_module():
     bootstrap = Path(__file__).resolve().parents[2] / "src" / "web" / "static" / "js" / "page-bootstrap.js"
     text = bootstrap.read_text(encoding="utf-8")
     assert 'review: () => import("./review-project-picker.js")' in text
+
+
+def test_review_page_explains_what_waiting_human_asks_of_the_human(tmp_path):
+    store = Store(tmp_path / "review.db")
+    store.init_schema()
+    cfg = MagicMock()
+    cfg.review_api_key = "test-key"
+    app = create_app(cfg, store, MagicMock(), MagicMock())
+
+    response = TestClient(app, headers={"X-Review-API-Key": "test-key"}).get("/review")
+
+    assert response.status_code == 200
+    # 建完任务只看到一句 waiting_human 等于什么都没说：页面要写清「等待人工」要人做什么。
+    assert "等待人工" in response.text
+    assert "发给 Agent" in response.text
+    assert "Play Console" in response.text
+
+
+def test_review_page_reloads_after_creating_a_task_so_it_shows_up(tmp_path):
+    store = Store(tmp_path / "review.db")
+    store.init_schema()
+    cfg = MagicMock()
+    cfg.review_api_key = "test-key"
+    app = create_app(cfg, store, MagicMock(), MagicMock())
+
+    response = TestClient(app, headers={"X-Review-API-Key": "test-key"}).get("/review")
+
+    assert response.status_code == 200
+    # 「最近任务」「任务明细」是服务端渲染的，不重载就看不到刚建的任务；提示要跨重载留下来。
+    assert "location.reload()" in response.text
+    assert "sessionStorage" in response.text
+    assert "下一步" in response.text
