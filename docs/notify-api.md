@@ -43,49 +43,53 @@ POST /api/v1/notify/project?key=<KEY>   # 兜底(简单脚本)
 
 ## 3. 请求字段
 
+> **对外契约：对方只需要给「项目编号」**。包名和广告信息**不需要对方传** ——
+> 后台按项目编号在项目列表里定位到项目后，包名 / AD 信息一律从后台表里取。
+
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
+| `project_id` | string | **是** | 项目编号，如 `WW-001`。trim + 忽略大小写。**唯一的项目标识** |
 | `apk_url` | string | **是** | APK 下载地址。原样出现在群里。表里没有这一列，只能由调用方给 |
-| `project_id` | string | 二选一 | 项目编号，如 `WW-001`。trim + 忽略大小写 |
-| `package_name` | string | 二选一 | 包名，如 `com.gggame.towerup`。trim + 忽略大小写 |
-| `ad_info` | string | 否 | 广告信息。**不传则取表里的 `ADJUST KEY`；传了但与表里的不一致 = AD 冲突，不发客户群、只告警管理员群**（见 §5.2） |
-| `machine_configured` | bool | 否 | 机器是否配置完成。不传显示 `— 未知` |
+| `machine_configured` | bool | 否 | 机器是否配置完成。表里没有这一列，只能由调用方给；不传显示 `— 未知` |
 | `notify_id` | string | 否 | 调用方幂等键。用于重复投递去重（见 §6） |
 | `note` | string | 否 | 附言，追加到消息末尾 |
+| `package_name` | string | 否 | **兼容字段，不需要传**。传了只做一致性校验（指向别的项目 → `409`），不作为匹配依据，消息里的包名取后台的 |
+| `ad_info` | string | 否 | **兼容字段，不需要传**。消息里的 AD 一律取后台的 `ADJUST KEY`；传了且与后台不一致 → `409`（见 §5.2） |
 
-- `project_id` 和 `package_name` **至少给一个**，两个都给也可以（会做一致性校验）。
+- `project_id` **必填**。只传 `package_name` → `400 project_id is required`。
 - `apk_url` 传空字符串或纯空格 → `400 apk_url is required`。
 - `machine_configured` 只接受 JSON 布尔 `true` / `false`；传字符串 `"true"` 会被 pydantic 拒绝（`422`）。
-- `ad_info` 与后台 `ADJUST KEY` 冲突时，**不会发客户群**，只告警管理员群 —— 详见 [§5.2](#52-ad-信息冲突的判定与处理)。
+- 消息里的**包名**来自后台 `包名` 列；**AD 信息**来自后台 `ADJUST KEY` 列（唯一权威值）。
 
 ### 请求示例
 
 ```json
 {
   "project_id": "WW-001",
-  "package_name": "com.gggame.towerup",
   "apk_url": "https://cdn.example.com/builds/WW-001/app-release.apk",
-  "ad_info": "tk_abc123",
   "machine_configured": true,
   "notify_id": "build-2026-12-07-001",
   "note": "第三版包"
 }
 ```
 
+老客户端如果还带着 `package_name` / `ad_info`，接口照样接受（见 §3 的兼容字段说明），
+但消息里的包名和 AD 仍以后台表为准。
+
 ## 4. 项目匹配规则
 
-后台拿请求里的标识去项目列表（内存缓存，来源是 Google Sheets）里定位项目。**按"越确定越优先"的顺序试**：
+后台拿请求里的**项目编号**去项目列表（内存缓存，来源是 Google Sheets）里定位项目。
+**包名不参与匹配**（对外契约：对方只给项目编号）。
 
 | 优先级 | 规则 | 命中方式（`matched_by`） |
 |---|---|---|
 | 1 | `project_id` 完全相等（trim + 忽略大小写） | `project_id_exact` |
-| 2 | `package_name` 完全相等（trim + 忽略大小写） | `package_name_exact` |
-| 3 | `project_id` 子串包含（唯一命中才接受） | `project_id_fuzzy` |
-| 4 | `package_name` 子串包含（唯一命中才接受） | `package_name_fuzzy` |
+| 2 | `project_id` 子串包含（唯一命中才接受） | `project_id_fuzzy` |
 
 补充规则：
 
-- **两个标识同时给且精确命中不同项目** → `409`，不猜。响应带两个候选编号，说明表里数据不一致。
+- **`project_id` 缺失或只有空格** → `400 project_id is required`。
+- **两个标识同时给（对方多传了 `package_name`）且精确命中不同项目** → `409`，不猜。响应带两个候选编号，说明表里数据不一致。
 - **模糊命中多个项目** → `409`，返回候选编号列表，让调用方改用完整编号重发。绝不擅自挑一个。
 - **模糊命中唯一一个** → 接受，响应里 `matched_by` 会标明是哪种模糊匹配。
 - **项目列表为空（服务刚启动还没拉到数据）** → `503 cache not ready`，稍后重试。
@@ -109,6 +113,9 @@ POST /api/v1/notify/project?key=<KEY>   # 兜底(简单脚本)
 告警本身也走去重（同一条通知反复重试不会把管理群刷屏）。告警发送失败不影响接口本身的错误码 —— 调用方仍然能从 404 / 409 得知消息没落地。
 
 ## 5.2 AD 信息冲突的判定与处理
+
+> 对外契约已把 `ad_info` 降级为**兼容字段**（对方不需要传，消息里的 AD 一律取后台值）。
+> 下面这条规则只在调用方（老客户端）多传了 `ad_info` 时才触发 —— 属于保护机制。
 
 **判定**：调用方传了 `ad_info`，且它与后台项目表里的 `ADJUST KEY` **不一致**（两边都非空，忽略大小写比较）就是冲突。
 
@@ -185,13 +192,13 @@ POST /api/v1/notify/project?key=<KEY>   # 兜底(简单脚本)
 | HTTP | `detail` | 含义 / 调用方该做什么 |
 |---|---|---|
 | `400` | `apk_url is required` | APK 地址没传或只有空格，补上重发 |
-| `400` | `one of project_id or package_name is required` | 两个标识都没传，补一个 |
+| `400` | `project_id is required` | 没传项目编号（或只有空格）。项目编号是唯一标识，补上重发 |
 | `401` | `missing api key` | 没带 KEY |
 | `401` | `invalid api key` | KEY 错了 |
 | `404` | `{message: "project not found", admin_alerted: bool}` | 项目列表里没这个编号/包名。**已告警管理员群**，人工核对后重发 |
 | `404` | `no enabled customer group mapped for project <编号>` | 项目匹配到了，但没配客户群 —— 需要管理员在「项目群映射」里加一行 |
 | `409` | `{message: "ambiguous project", candidates: [...]}` | 匹配到多个项目，用候选里的完整编号重发 |
-| `409` | `{message: "project_id and package_name point to different projects", candidates: [...]}` | 两个标识指向不同项目，数据不一致，人工核对 |
+| `409` | `{message: "project_id and package_name point to different projects", candidates: [...]}` | 对方多传的包名指向别的项目，数据不一致，人工核对（正常不用传包名） |
 | `409` | `{message: "ad_info conflict: not sent to customer groups", sheet_ad_info, request_ad_info, admin_alerted}` | AD 信息与后台不一致。**未发客户群，已告警管理员群**，技术排查后再重发（见 §5.2） |
 | `422` | pydantic 校验详情 | 字段类型不对（如 `machine_configured` 传了字符串） |
 | `502` | `mapping load failed: ...` / `{message: "telegram send failed", sent, failed, errors}` | 读映射表或发 Telegram 失败，可重试 |

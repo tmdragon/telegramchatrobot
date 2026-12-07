@@ -65,11 +65,10 @@ async def dispatch_notify(app, body) -> dict:
     apk_url = (body.apk_url or "").strip()
     if not apk_url:
         raise HTTPException(status_code=400, detail="apk_url is required")
-    if not (body.project_id or body.package_name):
-        raise HTTPException(
-            status_code=400,
-            detail="one of project_id or package_name is required",
-        )
+    # 对外契约：项目编号是唯一标识，必填。
+    # 包名 / AD 信息不需要对方传 —— 后台按编号查到项目后自己取。
+    if not (body.project_id or "").strip():
+        raise HTTPException(status_code=400, detail="project_id is required")
 
     result = await resolve_project(app, body, apk_url)
     project = result.project
@@ -97,9 +96,9 @@ async def dispatch_notify(app, body) -> dict:
             }
 
     # AD 语义：**后台表里的 ADJUST KEY 是唯一权威值**（用户决定 4）。
-    # - 调用方传的 ad_info 与后台不一致 → 冲突 → 不发客户群，只告警管理员群
-    # - 调用方没传 → 用后台的值
-    # - 后台没填 → 没法比对，用调用方传的值
+    # 对方不需要传 ad_info —— 消息里的 AD 一律用后台的值。
+    # 这里仍保留冲突拦截：如果调用方（老客户端）多传了 ad_info 且与后台不一致，
+    # 说明数据对不上，宁可拦住不发客户群、只告警管理员群让技术排查。
     request_ad = (body.ad_info or "").strip()
     sheet_ad = (project.adjust_key or "").strip()
     if request_ad and sheet_ad and request_ad.casefold() != sheet_ad.casefold():

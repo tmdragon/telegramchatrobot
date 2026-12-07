@@ -109,10 +109,21 @@ def test_blank_apk_url_returns_400(tmp_path):
 
 
 def test_identifier_required(tmp_path):
+    """项目编号必填 —— 包名不再能当标识用。"""
     client, _ = _app(tmp_path, bot=_bot())
     r = client.post("/api/v1/notify/project", json={"apk_url": "https://x/y.apk"},
                      headers={"Authorization": f"Bearer {NOTIFY_KEY}"})
     assert r.status_code == 400
+    assert r.json()["detail"] == "project_id is required"
+
+
+def test_blank_project_id_returns_400(tmp_path):
+    client, _ = _app(tmp_path, bot=_bot())
+    r = client.post("/api/v1/notify/project",
+                     json={"project_id": "   ", "apk_url": "https://x/y.apk"},
+                     headers={"Authorization": f"Bearer {NOTIFY_KEY}"})
+    assert r.status_code == 400
+    assert r.json()["detail"] == "project_id is required"
 
 
 # ===== 匹配 =====
@@ -210,7 +221,8 @@ def test_ambiguous_project_returns_409_with_candidates(tmp_path):
     assert detail["candidates"] == ["WW-001", "WW-002"]
 
 
-def test_package_name_match_works(tmp_path):
+def test_package_name_alone_returns_400(tmp_path):
+    """包名不是标识了：只传包名 → 400（要传项目编号）。"""
     bot = _bot()
     client, _ = _app(tmp_path, bot=bot, mappings=[
         Mapping(project_id="WW-002", chat_id="-100222", enabled=True),
@@ -219,9 +231,40 @@ def test_package_name_match_works(tmp_path):
                      json={"package_name": "com.gggame.puzzle",
                            "apk_url": "https://x/y.apk"},
                      headers={"Authorization": f"Bearer {NOTIFY_KEY}"})
+    assert r.status_code == 400
+    assert r.json()["detail"] == "project_id is required"
+
+
+def test_package_name_is_only_a_consistency_check(tmp_path):
+    """对方多传了包名：一致 → 照常按项目编号发；消息里包名取后台的。"""
+    bot = _bot()
+    client, _ = _app(tmp_path, bot=bot)
+    r = client.post("/api/v1/notify/project",
+                     json={"project_id": "WW-001",
+                           "package_name": "com.gggame.towerup",
+                           "apk_url": "https://x/y.apk"},
+                     headers={"Authorization": f"Bearer {NOTIFY_KEY}"})
     assert r.status_code == 200
-    assert r.json()["project_id"] == "WW-002"
-    assert r.json()["matched_by"] == "package_name_exact"
+    assert r.json()["matched_by"] == "project_id_exact"
+    chat_id, text = bot.send_message.await_args.args
+    assert chat_id == "-100111"
+    assert "com.gggame.towerup" in text
+
+
+def test_package_name_pointing_to_other_project_returns_409(tmp_path):
+    """对方多传的包名指向别的项目 → 409，宁可报错也不发错群。"""
+    bot = _bot()
+    client, _ = _app(tmp_path, bot=bot)
+    r = client.post("/api/v1/notify/project",
+                     json={"project_id": "WW-001",
+                           "package_name": "com.gggame.puzzle",
+                           "apk_url": "https://x/y.apk"},
+                     headers={"Authorization": f"Bearer {NOTIFY_KEY}"})
+    assert r.status_code == 409
+    detail = r.json()["detail"]
+    assert detail["message"] == "project_id and package_name point to different projects"
+    assert set(detail["candidates"]) == {"WW-001", "WW-002"}
+    bot.send_message.assert_not_awaited()
 
 
 def test_project_without_group_returns_404(tmp_path):

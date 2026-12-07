@@ -151,12 +151,12 @@ def main() -> int:
     r = httpx.post(f"{base}/api/v1/notify/project", json=payload, timeout=10)
     results["没带 KEY"] = (r.status_code, r.json())
 
-    # 6) 按包名匹配
+    # 6) 只传包名不传项目编号 → 400（对外契约：项目编号必填）
     r = httpx.post(f"{base}/api/v1/notify/project",
                    json={"package_name": "com.gggame.puzzle",
                          "apk_url": "https://cdn.example.com/puzzle.apk"},
                    headers=headers, timeout=10)
-    results["按包名匹配"] = (r.status_code, r.json())
+    results["只传包名(应400)"] = (r.status_code, r.json())
 
     # 7) AD 冲突 → 不发客户群，只告警管理员群
     r = httpx.post(f"{base}/api/v1/notify/project",

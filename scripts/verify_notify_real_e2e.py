@@ -3,9 +3,11 @@
 用真实 Google Sheets 数据（233 个真实项目、209 条真实映射）驱动通知接口，
 走完整 HTTP 链路，bot 用替身接住"发出去的消息"——**不碰真实群**。
 
-覆盖两条告警路径：
+覆盖四条路径：
+- 正常通知（按项目编号）→ 发到该项目真实客户群
 - 匹配不到项目 → 告警管理员群（真实管理群 chat_id 来自 scheduler.yaml）
-- AD 冲突 → 不发客户群，只告警管理员群
+- AD 冲突（老客户端多传 ad_info 且不一致）→ 不发客户群，只告警管理员群
+- 只传包名不传项目编号 → 400，且一条消息都不发
 
 用法：
     python scripts/verify_notify_real_e2e.py
@@ -135,6 +137,7 @@ async def main() -> int:
     headers = {"Authorization": f"Bearer {NOTIFY_KEY}"}
 
     # 场景 1: 正常通知（真实项目 → 真实客户群 chat_id）
+    CAPTURED.clear()
     r = httpx.post(f"{base}/api/v1/notify/project",
                    json={"project_id": target.project_id,
                          "apk_url": "https://cdn.example.com/real.apk",
@@ -145,6 +148,8 @@ async def main() -> int:
     print(f"\n[场景1 正常通知] HTTP {r.status_code} "
           f"project={body.get('project_id')} sent={body.get('sent')} "
           f"chat_ids={body.get('chat_ids')}")
+    normal_chats = [c for c, _ in CAPTURED]
+    normal_text = CAPTURED[0][1] if CAPTURED else ""
 
     # 场景 2: AD 冲突（用错的 AD）—— 只应到管理群
     CAPTURED.clear()
@@ -171,17 +176,18 @@ async def main() -> int:
     unmatched_chats = [c for c, _ in CAPTURED]
     unmatched_text = CAPTURED[0][1] if CAPTURED else ""
 
-    # 场景 4: 包名匹配（真实包名）—— 正常通知，应到客户群
+    # 场景 4: 只传包名不传项目编号 —— 应 400，且一条消息都不发
     CAPTURED.clear()
     r = httpx.post(f"{base}/api/v1/notify/project",
                    json={"package_name": target.package_name,
                          "apk_url": "https://cdn.example.com/real.apk"},
                    headers=headers, timeout=20)
     body = r.json()
-    print(f"\n[场景4 包名匹配] HTTP {r.status_code} "
-          f"project={body.get('project_id')} matched_by={body.get('matched_by')}")
-    normal_chats = [c for c, _ in CAPTURED]
-    normal_text = CAPTURED[0][1] if CAPTURED else ""
+    print(f"\n[场景4 只传包名] HTTP {r.status_code} detail={body.get('detail')}")
+    print(f"[场景4] 捕获消息群: {[c for c, _ in CAPTURED]}")
+    pkg_only_status = r.status_code
+    pkg_only_detail = body.get("detail")
+    pkg_only_chats = [c for c, _ in CAPTURED]
 
     server.should_exit = True
     thread.join(timeout=10)
@@ -213,11 +219,16 @@ async def main() -> int:
         if not set(chats) <= admin:
             return _fail(f"{label} 场景告警发到了非管理群: {chats}")
 
-    # 场景 4：正常通知应到客户群
+    # 场景 1/4：正常通知应到客户群；只传包名应 400 且零消息
     if not set(normal_chats) & customer:
-        return _fail(f"包名匹配场景没有发到客户群: {normal_chats}")
+        return _fail(f"正常通知没有发到客户群: {normal_chats}")
     if set(normal_chats) & admin:
         return _fail(f"正常通知不应发到管理群: {normal_chats}")
+    if pkg_only_status != 400 or pkg_only_detail != "project_id is required":
+        return _fail(f"只传包名应返回 400 project_id is required, "
+                     f"实际 {pkg_only_status} {pkg_only_detail}")
+    if pkg_only_chats:
+        return _fail(f"只传包名不应发出任何消息: {pkg_only_chats}")
 
     # 告警文案必须带上排查所需信息
     assert "r3v14pzwpt6o" in ad_conflict_text and \
@@ -226,7 +237,8 @@ async def main() -> int:
 
     print(f"\n[assert OK]")
     print(f"  场景2/3 告警只到管理群 {admin}，客户群 {customer} 零消息 ✓")
-    print(f"  场景4 正常通知到客户群 {sorted(set(normal_chats) & customer)} ✓")
+    print(f"  场景1 正常通知到客户群 {sorted(set(normal_chats) & customer)} ✓")
+    print(f"  场景4 只传包名 → 400 project_id is required，零消息 ✓")
     print(f"  告警文案包含后台 AD 值、调用方 AD 值、查询编号 ✓")
     return 0
 
