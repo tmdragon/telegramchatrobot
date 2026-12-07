@@ -271,6 +271,36 @@ def test_send_goes_to_project_group_with_all_fields(tmp_path):
     assert "已完成" in text
 
 
+def test_ad_info_case_difference_is_not_a_conflict(tmp_path):
+    """只有大小写不同 → 视为同一个 key，不算冲突，正常发客户群。"""
+    bot = _bot()
+    client, _ = _app(tmp_path, bot=bot)
+    r = client.post("/api/v1/notify/project",
+                     json={"project_id": "WW-001",
+                           "apk_url": "https://x/y.apk",
+                           "ad_info": "TK_ABC123"},
+                     headers={"Authorization": f"Bearer {NOTIFY_KEY}"})
+    assert r.status_code == 200
+    chat_id, text = bot.send_message.await_args.args
+    assert chat_id == "-100111"
+    # 以后台为准：消息里是后台的写法
+    assert "tk_abc123" in text
+    assert "TK_ABC123" not in text
+
+
+def test_admin_alert_skips_invalid_admin_chat_id(tmp_path):
+    """admin_chat_id=0（无效）且没配管理群 → 不发到 chat 0。"""
+    bot = _bot()
+    client, app = _app(tmp_path, bot=bot, admin_chats=())
+    app.state.admin_chat_id = 0
+    r = client.post("/api/v1/notify/project", json={"project_id": "ZZZ-9",
+                                                     "apk_url": "https://x/y.apk"},
+                     headers={"Authorization": f"Bearer {NOTIFY_KEY}"})
+    assert r.status_code == 404
+    assert r.json()["detail"]["admin_alerted"] is False
+    bot.send_message.assert_not_awaited()
+
+
 def test_ad_info_is_used_when_project_has_no_sheet_ad(tmp_path):
     """表里没有 ADJUST KEY → 调用方传的 ad_info 直接用,不判冲突。"""
     bot = _bot()

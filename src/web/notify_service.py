@@ -96,13 +96,13 @@ async def dispatch_notify(app, body) -> dict:
                 "detail": "duplicate notification skipped",
             }
 
-    ad_info = (body.ad_info or "").strip() or project.adjust_key
-
-    # AD 冲突判定：调用方传的 ad_info 与后台表里的 ADJUST KEY 不一致。
-    # 用户决定：以后台为准，且**不发客户群**，只告警管理员群让技术排查。
+    # AD 语义：**后台表里的 ADJUST KEY 是唯一权威值**（用户决定 4）。
+    # - 调用方传的 ad_info 与后台不一致 → 冲突 → 不发客户群，只告警管理员群
+    # - 调用方没传 → 用后台的值
+    # - 后台没填 → 没法比对，用调用方传的值
     request_ad = (body.ad_info or "").strip()
     sheet_ad = (project.adjust_key or "").strip()
-    if request_ad and sheet_ad and request_ad != sheet_ad:
+    if request_ad and sheet_ad and request_ad.casefold() != sheet_ad.casefold():
         alerted = await alert_ad_conflict(
             app, project=project, request_ad_info=request_ad
         )
@@ -116,7 +116,8 @@ async def dispatch_notify(app, body) -> dict:
                 "admin_alerted": bool(alerted),
             },
         )
-
+    # 冲突已在上一步拦掉；这里能落到发送的都是一致或后台为空 → 以后台为准
+    ad_info = sheet_ad or request_ad
     text = render_notify_message(
         project_id=project.project_id,
         project_name=project.project_name,

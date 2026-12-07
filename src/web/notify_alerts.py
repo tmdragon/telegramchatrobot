@@ -24,7 +24,11 @@ ALERT_PREFIX_AD_CONFLICT = "alert:ad-conflict:"
 
 
 def admin_targets(app) -> list[str]:
-    """告警目标 chat_id（管理群优先，回退管理员私聊）。"""
+    """告警目标 chat_id（管理群优先，回退管理员私聊）。
+
+    admin_chat_id 可能是 0（secrets.yaml 里"0"表示没配管理员私聊），
+    这时要跳过 —— 发到 chat 0 会被 Telegram 拒收，白白失败一次。
+    """
     targets = []
     for cid in getattr(app.state, "admin_broadcast_chats", None) or []:
         cid = str(cid).strip()
@@ -32,7 +36,8 @@ def admin_targets(app) -> list[str]:
             targets.append(cid)
     if not targets:
         admin_chat_id = getattr(app.state, "admin_chat_id", None)
-        if admin_chat_id:
+        # 0 / None / 负数都不是有效 chat_id
+        if admin_chat_id and int(admin_chat_id) > 0:
             targets.append(str(admin_chat_id))
     return targets
 
