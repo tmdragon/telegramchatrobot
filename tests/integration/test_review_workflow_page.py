@@ -63,6 +63,22 @@ def test_review_page_puts_task_feedback_next_to_the_form(tmp_path):
     assert response.text.index('id="review-message"') < response.text.index('id="task-form"')
 
 
+def test_review_page_is_reachable_from_the_sidebar(tmp_path):
+    store = Store(tmp_path / "review.db")
+    store.init_schema()
+    cfg = MagicMock()
+    cfg.review_api_key = "test-key"
+    app = create_app(cfg, store, MagicMock(), MagicMock())
+
+    response = TestClient(app, headers={"X-Review-API-Key": "test-key"}).get("/review")
+
+    assert response.status_code == 200
+    # 侧边栏要有入口，并且 data-page-target 让 page-bootstrap 把当前页高亮起来。
+    assert 'href="/review"' in response.text
+    assert 'data-page-target="review"' in response.text
+    assert "提审工作台" in response.text
+
+
 def test_review_page_loads_picker_module():
     bootstrap = Path(__file__).resolve().parents[2] / "src" / "web" / "static" / "js" / "page-bootstrap.js"
     text = bootstrap.read_text(encoding="utf-8")

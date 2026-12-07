@@ -70,14 +70,15 @@ def test_review_api_accepts_correct_token(client):
 def test_review_page_requires_configured_token(client):
     http, _ = client
     http.app.state.review_api_key = ""
-    response = http.get("/review")
-    assert response.status_code == 401
+    response = http.get("/review", follow_redirects=False)
+    assert response.status_code == 303
+    assert response.headers["location"] == "/review/login"
 
 
 def test_review_page_without_auth_returns_no_dashboard_data_or_cookie(client):
     http, _ = client
-    response = http.get("/review", headers={"X-Review-API-Key": ""})
-    assert response.status_code == 401
+    response = http.get("/review", headers={"X-Review-API-Key": ""}, follow_redirects=False)
+    assert response.status_code == 303
     assert "PRJ-1" not in response.text
     assert "correct-token" not in response.text
     assert "set-cookie" not in response.headers
@@ -146,8 +147,8 @@ def test_review_page_accepts_session_cookie(client):
 def test_review_page_rejects_raw_key_cookie(client):
     http, _ = client
     http.cookies.set("review_api_key", "correct-token")
-    response = http.get("/review", headers={"X-Review-API-Key": ""})
-    assert response.status_code == 401
+    response = http.get("/review", headers={"X-Review-API-Key": ""}, follow_redirects=False)
+    assert response.status_code == 303
 
 
 def test_review_logout_revokes_session(client):
@@ -156,7 +157,9 @@ def test_review_logout_revokes_session(client):
     assert http.get("/review", headers={"X-Review-API-Key": ""}).status_code == 200
     logout = http.post("/review/logout", follow_redirects=False)
     assert logout.status_code == 303
-    assert http.get("/review", headers={"X-Review-API-Key": ""}).status_code == 401
+    after = http.get("/review", headers={"X-Review-API-Key": ""}, follow_redirects=False)
+    assert after.status_code == 303
+    assert after.headers["location"] == "/review/login"
 
 
 def test_review_api_session_cookie_auth_works_for_browser_requests(client):

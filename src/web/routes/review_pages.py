@@ -119,7 +119,9 @@ def review_logout(request: Request):
 @router.get("/review", response_class=HTMLResponse)
 def review_workflow_page(request: Request):
     if _identity(request) is None:
-        raise HTTPException(status_code=401, detail="review API authentication required")
+        # 这是给人看的页面，未登录时把人送去登录页；侧边栏导航直接指到这里，
+        # 让人看到一坨 401 JSON 没有意义。API 侧（/api/review/*）仍然返回 401。
+        return RedirectResponse("/review/login", status_code=303)
     app = request.app
     cache = app.state.cache
     projects = sorted(cache.list_projects(), key=lambda project: project.project_id) if cache else []
