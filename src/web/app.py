@@ -21,6 +21,7 @@ from src.config import AppConfig
 from src.sheets.repo import SheetRepo
 from src.sheets.mapping_repo import MappingRepo
 from src.store.db import Store
+from src.store.notify_log import NotifyLog
 from src.web.filters import humanize_duration, payment_badge, status_badge
 
 
@@ -37,6 +38,7 @@ def create_app(
     admin_chat_id: Optional[int] = None,
     admin_broadcast_chats: Optional[list[str]] = None,
     broadcast_cfg: Optional[object] = None,
+    notify_log: Optional[NotifyLog] = None,
 ) -> FastAPI:
     """构造并返回 FastAPI 应用实例。
 
@@ -45,6 +47,7 @@ def create_app(
         scheduler: Phase 3 注入 AsyncIOScheduler 实例；为 None 时跳过。
         admin_chat_id: 管理员 Telegram user id（int）；为 None 时 bot 命令 admin gate 全放行。
         admin_broadcast_chats: 内部管理群 chat_id 列表（来自 scheduler.yaml），这些群里 /projects 看全表、/status 可查任意项目。
+        notify_log: 通知去重日志存储；为 None 时按 store 的 db_path 自动建一个。
     """
     @asynccontextmanager
     async def lifespan(app: FastAPI):
@@ -113,6 +116,29 @@ def create_app(
     # 没配 = 整套路由不存在(外部访问 404),避免"忘了配还对外开着"。
     raw_key = getattr(cfg, "public_api_key", "")
     app.state.public_api_key = raw_key.strip() if isinstance(raw_key, str) else ""
+    # 通知接口(/api/v1/notify):独立一把 KEY。
+    # 没配 = 不注册(外部访问 404)。跟查询接口分开是因为它有副作用(往客户群发消息)。
+    raw_notify_key = getattr(cfg, "notify_api_key", "")
+    app.state.notify_api_key = (
+        raw_notify_key.strip() if isinstance(raw_notify_key, str) else ""
+    )
+    app.state.notify_dedup_window_seconds = int(
+        getattr(cfg, "notify_dedup_window_seconds", 600) or 600
+    )
+    # 通知去重日志:显式传入优先,否则按 store 的 db_path 建一个(同一张 SQLite)。
+    if notify_log is None:
+        db_path = getattr(store, "db_path", None)
+        if db_path is not None:
+            try:
+                notify_log = NotifyLog(db_path)
+            except Exception:  # noqa: BLE001
+                notify_log = None
+    if notify_log is not None:
+        try:
+            notify_log.init_schema()
+        except Exception:  # noqa: BLE001
+            notify_log = None
+    app.state.notify_log = notify_log
 
     # Jinja2 环境（autoescape 默认 on：.html/.xml/.htm；这里强制 on 更稳）
     templates = Jinja2Templates(directory=TEMPLATES_DIR)
@@ -135,6 +161,11 @@ def create_app(
     if app.state.public_api_key:
         from src.web.routes import public_api as public_api_routes
         app.include_router(public_api_routes.router)
+
+    # 通知接口:只有配了 notify_api_key 才注册(同 /api/v1 的安全约定)。
+    if app.state.notify_api_key:
+        from src.web.routes import notify_api as notify_api_routes
+        app.include_router(notify_api_routes.router)
 
     # 静态资源（CSS / JS）—— T7a 完成
     app.mount("/static", StaticFiles(directory="src/web/static"), name="static")

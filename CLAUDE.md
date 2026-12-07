@@ -76,6 +76,7 @@ src/
 - **One commit per task** with `feat(phase<N>): <verb> <thing>` convention (visible in recent git log on `phase3-bot` branch).
 - **`bot_service=None` is a valid state** for `create_app(...)` — `/api/mappings/{id}/test-send` returns 503 "Telegram bot not configured" when unset. Don't crash on `None`.
 - **对外接口 `/api/v1`**（`src/web/routes/public_api.py`）：只有 `cfg.public_api_key` 非空时才注册路由（没配 = 外部访问 404）。KEY 三种带法：`Authorization: Bearer` / `X-API-Key` / `?key=`；比对用 `hmac.compare_digest`。只返回项目名称/开关服地址/ADJUST KEY/包名/B 入口名称，不外泄状态、群、支付。文档见 [docs/public-api.md](docs/public-api.md)。
+- **通知接口 `/api/v1/notify/project`**（`src/web/routes/notify_api.py`）：外部服务器 POST 通知 → 匹配项目 → 机器人把 APK 下载地址发到该项目的客户群。只有 `cfg.notify_api_key` 非空时才注册路由；用**独立一把 KEY**（跟只读查询接口分开，因为有副作用）。匹配规则在 `src/web/notify_match.py`（精确 → 唯一模糊，模糊多命中返 409），消息模板在 `src/bot/notify_templates.py`，去重日志在 `src/store/notify_log.py`。KEY 提取/校验共用 `src/web/auth.py`。文档见 [docs/notify-api.md](docs/notify-api.md)。
 
 ## Tests
 

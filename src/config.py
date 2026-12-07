@@ -37,6 +37,13 @@ class AppConfig:
     # 对外 KEY 查询接口(/api/v1)的全局 KEY。空 = 不注册该路由(外部访问不到)。
     # 环境变量 CHECKGPROBOT_PUBLIC_API_KEY 优先于 secrets.yaml。
     public_api_key: str = ""
+    # 通知接口(/api/v1/notify/project)的 KEY。跟查询接口分开一把：
+    # 查询只读，通知会往客户群发消息，权限级别不同。
+    # 空 = 不注册该路由(外部访问不到)。
+    # 环境变量 CHECKGPROBOT_NOTIFY_API_KEY 优先于 secrets.yaml。
+    notify_api_key: str = ""
+    # 通知去重窗口(秒):同一 dedup_key 在窗口内成功发过就跳过。
+    notify_dedup_window_seconds: int = 600
 
     def get_spreadsheet_by_role(self, role: str) -> SpreadsheetConfig | None:
         """按 role 查 spreadsheet 配置;不存在返回 None。"""
@@ -152,5 +159,14 @@ def load_config(secrets_path: Path, sheets_path: Path) -> AppConfig:
         public_api_key=(
             _env("CHECKGPROBOT_PUBLIC_API_KEY")
             or secrets.get("public_api_key", "")
+        ),
+        # 通知接口 KEY:env 优先,secrets.yaml 兜底
+        notify_api_key=(
+            _env("CHECKGPROBOT_NOTIFY_API_KEY")
+            or secrets.get("notify_api_key", "")
+        ),
+        notify_dedup_window_seconds=int(
+            _env("CHECKGPROBOT_NOTIFY_DEDUP_WINDOW_SECONDS")
+            or secrets.get("notify_dedup_window_seconds", 600)
         ),
     )

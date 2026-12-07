@@ -96,6 +96,8 @@ JSON API：`/api/projects`、`/api/projects/{id}`、`/api/projects/{id}/fields/{
 
 对外接口：`/api/v1/projects/{id}` —— 外部系统凭 KEY 查单个项目的详细信息（项目名称 / 开关服地址 / ADJUST KEY / 包名 / B 入口名称）。需在 `secrets.yaml` 配 `public_api_key`，详见 [docs/public-api.md](docs/public-api.md)。
 
+对外通知接口：`POST /api/v1/notify/project` —— 外部服务器凭 KEY 调用，后台匹配到项目后把 APK 下载地址和基础信息（包名 / 项目名 / AD 信息 / 机器配置状态）发到该项目的客户群。需在 `secrets.yaml` 配 `notify_api_key`，详见 [docs/notify-api.md](docs/notify-api.md)。
+
 停止：`Ctrl+C` 优雅退出。
 
 **注意**：服务绑定 `127.0.0.1:80`，外部网络访问不到（spec §10.4）。
