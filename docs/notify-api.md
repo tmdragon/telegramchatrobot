@@ -307,6 +307,8 @@ print(r.json()["sent"], "个群已收到")
 | `serve_notify_test.py` | 起一个只有通知接口的本地服务器 | `--dry-run` 不发；不加参数**真发** |
 | `verify_notify_real_e2e.py` | 真实数据端到端验证 + 断言 | 不发（用替身接住） |
 | `verify_notify_real.py` | 真实 Sheets + 真实 bot token 只读校验 | 不发 |
+| `verify_notify_auth.py` | 鉴权验证（真实 KEY / 错误 KEY / 没 KEY） | 不发（用替身接住） |
+| `gen_notify_key.py` | 生成通知 KEY 并写入 `config/secrets.yaml` | 不涉及 |
 
 ### 10.1 最快：自测一遍（推荐先跑这个）
 
@@ -334,7 +336,7 @@ python scripts/serve_notify_test.py --dry-run
 python scripts/serve_notify_test.py
 ```
 
-脚本启动后会打印地址、临时 KEY 和**可直接复制的 curl 命令**，把 `project_id` 换成别的项目号就能测那个项目的群。
+脚本启动后会打印地址、KEY（就是配置里那把，跟生产一致）和**可直接复制的 curl 命令**，把 `project_id` 换成别的项目号就能测那个项目的群。
 
 > ⚠️ **真发模式会真的发到客户群** —— 客户能看到这条消息。先用 `--dry-run` 确认内容，再决定要不要真发。
 
@@ -343,7 +345,7 @@ python scripts/serve_notify_test.py
 - **不启动 scheduler** → 不会有定时播报/状态变更播报打客户群（完整跑 `run.py` 会启动，它是每 5 分钟刷新 + 状态变更播报，测试时千万别跑那个）。
 - **不启动 bot polling** → 只 `getMe` 校验 token，不 `getUpdates`，不会跟生产实例抢 bot（`Conflict: terminated by other getUpdates request`）。
 - **只监听 127.0.0.1** → 外部访问不到。
-- **KEY 每次随机** → 仅本机测试用，不是生产 KEY。
+- **KEY 用配置里那把**（跟生产一致）；配置里没有才随机生成一个仅本机测试用的。
 - 配置从主目录 `config/` 读（gitignored，不进版本库），工作树里不留密钥。
 
 ### 10.3 上生产后测
@@ -361,17 +363,35 @@ curl -sS -X POST "https://你的域名/api/v1/notify/project" \
 
 ## 11. 运维：怎么把接口开出去
 
-1. 在 `config/secrets.yaml`（服务器上是 `/etc/checkgprobot/secrets.yaml`）填 KEY：
+### 11.1 生成 KEY
 
-   ```yaml
-   notify_api_key: "一串随机字符串"
-   notify_dedup_window_seconds: 600
-   ```
+```bash
+python scripts/gen_notify_key.py
+```
 
-   生成：`python -c "import secrets; print(secrets.token_hex(32))"`
-   也可以用环境变量 `CHECKGPROBOT_NOTIFY_API_KEY` 覆盖。
+生成 64 位十六进制随机串（`secrets.token_hex(32)`，256 bit 熵）并写入
+`config/secrets.yaml` 的 `notify_api_key`（该文件 gitignored，不进版本库）。
 
-2. nginx 要放行 `/api/v1/`（其余路径仍有 Basic Auth 守着）。部署模板
+- 已有 KEY 时不会覆盖，要重新生成加 `--force`。
+- 也可用环境变量 `CHECKGPROBOT_NOTIFY_API_KEY` 覆盖。
+
+### 11.2 配置
+
+在 `config/secrets.yaml`（服务器上是 `/etc/checkgprobot/secrets.yaml`）填 KEY：
+
+```yaml
+notify_api_key: "一串随机字符串"
+notify_dedup_window_seconds: 600
+```
+
+也可以用环境变量 `CHECKGPROBOT_NOTIFY_API_KEY` 覆盖。
+
+**注意**：这个 KEY 是**写权限**（会往客户群发消息），只发给可信的调用方。
+查询接口的 `public_api_key` 是另一把，只读。
+
+### 11.3 nginx 放行
+
+nginx 要放行 `/api/v1/`（其余路径仍有 Basic Auth 守着）。部署模板
    [deploy/nginx/checkgprobot.conf](../deploy/nginx/checkgprobot.conf) 和
    [checkgprobot-http.conf](../deploy/nginx/checkgprobot-http.conf) 里已经带好这段：
 

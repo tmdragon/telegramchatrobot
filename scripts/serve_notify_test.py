@@ -77,9 +77,15 @@ def main() -> int:
     cfg = load_config(MAIN_ROOT / "config" / "secrets.yaml",
                       MAIN_ROOT / "config" / "sheets.yaml")
 
-    # 临时 KEY：每次启动随机，仅本机测试用
-    notify_key = secrets.token_hex(16)
+    # KEY：优先用配置里真的 notify_api_key（跟生产一致），
+    # 没配才随机生成一个仅本机用的临时 KEY。
+    configured_key = (getattr(cfg, "notify_api_key", "") or "").strip()
+    notify_key = configured_key or secrets.token_hex(16)
     cfg.notify_api_key = notify_key
+    if configured_key:
+        print(f"      使用配置里的 notify_api_key（{len(notify_key)} 字符）")
+    else:
+        print(f"      配置里没有 notify_api_key，本次用临时 KEY")
 
     print("[1/4] 拉真实 Sheets 数据…")
     client = make_gspread_client(cfg.google_service_account_json)
