@@ -43,7 +43,17 @@
   <section>
     <h2>启动提审准备任务</h2>
     <form id="task-form" action="/api/review/tasks" method="post">
-      <label>项目 <select name="project_id" required>{% for project in projects %}<option value="{{ project.project_id }}">{{ project.project_id }} — {{ project.project_name or '' }}</option>{% endfor %}</select></label>
+      <div class="project-picker" data-project-picker>
+        <div class="project-picker__head">
+          <label class="project-picker__label" for="task-project-search">项目</label>
+          <span class="project-picker__status" data-picker-status></span>
+        </div>
+        <div class="project-picker__control">
+          <input type="search" id="task-project-search" class="project-picker__search" placeholder="输入编号 / 名称 / 包名，如 KL-1090、rummy、com.gnvg" autocomplete="off" spellcheck="false" aria-controls="task-project-list" aria-expanded="false" aria-autocomplete="list">
+          <ul id="task-project-list" class="project-picker__list" role="listbox" aria-label="匹配的项目"></ul>
+        </div>
+        <select name="project_id" id="task-project" class="project-picker__native" required>{% for project in projects %}<option value="{{ project.project_id }}" data-name="{{ project.project_name or '' }}" data-package="{{ project.package_name or '' }}">{{ project.project_id }} — {{ project.project_name or '' }}</option>{% endfor %}</select>
+      </div>
       <input type="hidden" name="source" value="web">
       <button type="submit">创建任务</button>
     </form>
@@ -76,6 +86,11 @@
       event.preventDefault();
       const values = Object.fromEntries(new FormData(form));
       const message = document.getElementById('review-message');
+      // 增强后的下拉默认不选任何项目；没选就提交只会得到一条 422，不如在这里说清楚。
+      if (!values.project_id) {
+        message.textContent = '请先搜索并选择一个项目。';
+        return;
+      }
       try {
         const response = await fetch(form.action, {
           method: 'POST',

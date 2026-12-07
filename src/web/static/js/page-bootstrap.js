@@ -27,6 +27,7 @@ const PAGE_MODULES = {
   mappings: () => import("./mappings-crud.js"),
   online: () => import("./online.js"),
   settings: () => import("./settings.js"),
+  review: () => import("./review-project-picker.js"),
 };
 
 const page = document.body.dataset.page || "overview";

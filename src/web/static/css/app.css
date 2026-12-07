@@ -1359,3 +1359,32 @@ a.chip:hover {
 .artifact-link-btn:disabled { opacity: 0.5; cursor: wait; }
 /* 只读输入框：整条链接一点就全选，方便复制到远程桌面的浏览器里。 */
 .artifact-link-url { width: 100%; padding: 4px 6px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; }
+
+/* ===== 提审工作台：项目模糊搜索下拉 =====
+ * 搜索框 / 结果列表 / 状态行只在 JS 生效后显示（.project-picker--enhanced）；
+ * 没生效时页面退回原生 <select>，不会变成一个选不了项目的空壳。
+ * 原生 select 在增强后隐藏，但仍在表单里——提交读的还是它。
+ */
+.project-picker { display: inline-block; min-width: 340px; max-width: 100%; vertical-align: top; }
+/* 状态行放在标签那一行：结果列表是绝对定位的，放在输入框下面会被列表盖住。 */
+.project-picker__head { display: flex; align-items: baseline; justify-content: space-between; gap: var(--s-2); margin-bottom: var(--s-1); }
+.project-picker__label { font-size: 13px; font-weight: 500; color: var(--c-text-muted); }
+.project-picker__control { position: relative; }
+.project-picker__search,
+.project-picker__list,
+.project-picker__status { display: none; }
+.project-picker--enhanced .project-picker__search { display: block; }
+.project-picker--enhanced .project-picker__status { display: inline; }
+.project-picker--enhanced .project-picker__native { display: none; }
+.project-picker__search { width: 100%; padding: 6px 10px; font: inherit; font-size: 14px; color: var(--c-text); background: var(--c-surface); border: 1px solid var(--c-border); border-radius: var(--r-sm); }
+.project-picker__search:focus { outline: none; border-color: var(--c-primary); box-shadow: 0 0 0 3px rgba(9,105,218,0.15); }
+.project-picker__list { position: absolute; z-index: 30; left: 0; right: 0; top: calc(100% + var(--s-1)); max-height: 280px; overflow-y: auto; margin: 0; padding: var(--s-1) 0; list-style: none; background: var(--c-surface); border: 1px solid var(--c-border); border-radius: var(--r-md); box-shadow: var(--sh-lg); }
+.project-picker--enhanced.is-open .project-picker__list { display: block; }
+.project-picker__option { display: flex; gap: var(--s-2); align-items: baseline; padding: 6px 10px; cursor: pointer; }
+.project-picker__option:hover,
+.project-picker__option.is-active { background: var(--c-primary-soft); }
+.project-picker__option-id { flex: none; font-family: var(--f-mono); font-size: 13px; color: var(--c-text); }
+.project-picker__option-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; color: var(--c-text-muted); }
+.project-picker__option mark { padding: 0 1px; background: var(--c-warning-soft); color: inherit; border-radius: 2px; }
+.project-picker__empty { padding: 8px 10px; font-size: 13px; color: var(--c-text-muted); }
+.project-picker__status { font-size: 12px; color: var(--c-text-subtle); }

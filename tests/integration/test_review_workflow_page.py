@@ -1,3 +1,4 @@
+from pathlib import Path
 from unittest.mock import MagicMock
 
 from fastapi.testclient import TestClient
@@ -25,3 +26,29 @@ def test_review_page_shows_dashboard_without_manual_host_input(tmp_path):
     assert "Content-Type': 'application/json" in response.text or 'Content-Type: \'application/json\'' in response.text
     assert "new FormData(form)" in response.text
     assert "event.preventDefault()" in response.text
+
+
+def test_review_page_ships_project_search_picker(tmp_path):
+    store = Store(tmp_path / "review.db")
+    store.init_schema()
+    cfg = MagicMock()
+    cfg.review_api_key = "test-key"
+    app = create_app(cfg, store, MagicMock(), MagicMock())
+
+    response = TestClient(app, headers={"X-Review-API-Key": "test-key"}).get("/review")
+
+    assert response.status_code == 200
+    # 原生 select 仍是提交用的字段，搜索框只是接管了"选哪个"的过程。
+    assert 'name="project_id"' in response.text
+    assert "data-project-picker" in response.text
+    assert 'id="task-project-search"' in response.text
+    assert 'id="task-project-list"' in response.text
+    assert "data-picker-status" in response.text
+    # 增强后默认不选项目：没选就提交要在这里拦住，而不是丢给后端返 422。
+    assert "请先搜索并选择一个项目" in response.text
+
+
+def test_review_page_loads_picker_module():
+    bootstrap = Path(__file__).resolve().parents[2] / "src" / "web" / "static" / "js" / "page-bootstrap.js"
+    text = bootstrap.read_text(encoding="utf-8")
+    assert 'review: () => import("./review-project-picker.js")' in text
