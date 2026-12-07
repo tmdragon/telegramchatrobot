@@ -306,10 +306,39 @@
 已告知用户、用户明确接受后继续的风险：
 
 - 自动化操作远程桌面服务商（kuniaovps 分享链接）的页面及其中的浏览器，可能违反其服务条款；涉及 Play Console 的自动化另有政策不确定性。
-- 远程桌面里的浏览器是嵌套浏览器，只能靠注入鼠标键盘驱动，稳定性差。VPS 若有 SSH，直接在 VPS 上下载会稳得多。
+- 远程桌面里的浏览器是嵌套浏览器，只能靠注入鼠标键盘驱动，稳定性差。VPS 若有 SSH，直接在 VPS 上下载会稳得多。**（实测结论见 §8.1：SSH 不可行，但在 VPS 内用 PowerShell + curl 下载同样稳，且不需要嵌套浏览器。）**
 - 分享链接带 key 与访问密码且会过期；自动访问意味着自动填写访问密码。
 - 产物下载地址用户选择"完全公开"：未上架的包体可被任何人下载。
 
-阻塞项：下载地址目前拿不到。`POST /api/projects/{id}/refresh-hash` 只返回 `appid_canonical` / `hash_key` / `jks_sha256` / `jks_size` / `main_activity`（`src/web/routes/api.py:428-435`），`properties` 只取 `keyhash` / `hashKey`（`api.py:376-377`）。需要 gp-packer-server 增加返回下载地址的接口；在此之前可用项目表的 `artifact_url` 列（已实现识别）手工填写。
+阻塞项：下载地址目前拿不到。`POST /api/projects/{id}/refresh-hash` 只返回 `appid_canonical` / `hash_key` / `jks_sha256` / `jks_size` / `main_activity`（`src/web/routes/api.py:428-435`），`properties` 只取 `keyhash` / `hashKey`（`api.py:376-377`）。需要 gp-packer-server 增加返回下载地址的接口；在此之前可用项目表的 `artifact_url` 列（已实现识别）手工填写。**（已解除，见 §8.1。）**
 
-已实现但当前无用的部分（均未提交、未部署）：`src/web/artifact_staging.py`、`src/config.py` 里 7 个 `artifact_*` 字段、`requirements.txt` 的 `httpx`——它们假设 VPS 上有可调用的 HTTP 文件服务，而该服务不存在。
+已实现但当前无用的部分：`src/web/artifact_staging.py` 与 `src/config.py` 里 7 个 `artifact_*` 字段——它们假设 VPS 上有可调用的 HTTP 文件服务，而该服务不存在。**2026-12-07 已清理**（连同 `tests/unit/test_artifact_staging.py`）。`requirements.txt` 的 `httpx` **保留**：它被 `src/gp_packer.py`、`src/store_checker.py`、`src/store_checker_ios.py` 直接 import，是真依赖，不是这条死代码的一部分。
+
+### 8.1 实测结论（2026-12-07 晚）
+
+在远程桌面里直接实测，机器是当时打开的那台（分享链接 `remote/3028`，`151.240.126.254`）：
+
+- **SSH 不可行**：VPS 是 Windows 10，没有 `sshd` 服务（只有 `ssh-agent` 客户端组件和 `ssh.exe`），22 端口未监听；实际监听 `135,139,445,3389,5040,5357,5985,47001,49664–49676`。从本机连 22 / 3389 / 5985 全部不通，`vps_info` 里也只有分享链接和访问密码，没有 Windows 登录密码。
+- **远程执行命令可行**：先点一下远程画布拿焦点，再 `Win+R` → `powershell` → 回车，就是**管理员权限**的 PowerShell，敲命令执行稳定。（此前 `Ctrl+L` 两次失败是焦点没落到画布上，不是注入不工作。）
+- **VPS 内直接下载已跑通**：`curl.exe` 把 AAB 下到 `C:\Users\Administrator\Downloads\kl-1090-release(5).aab`，退出码 0，62,888,446 字节，与服务器 `Content-Length` 一致，约 1–2 分钟。出网走代理（`gp.theluckypatti.com` 解析到 `198.18.0.237` fake-ip）。
+- **因此流程简化**：不再需要"文件中转站 + 本机下载 + 上传 + 画布坐标点击"，也不需要在嵌套浏览器里下载。新流程：本机脚本取 `vps_info` 与 AAB 链接 → 打开分享链接（访问密码由人输入）→ 注入按键开管理员 PowerShell → `curl` 下载到本地目录 → 人工在 Play Console 上传，提交审核留给人。
+- **`vps_info` 解析器与有效期徽章已推到发布分支**（`a8f931d`、`5ed5e4e`；后者是否已部署以服务器 `git log` 为准）：`src/web/vps_info.py` 按已知标签切分，`链接有效期至` 按北京时间（+08:00）解析并比较绝对时刻（服务跑 UTC 也不会把过期链接当成有效）；详情页徽章只回状态与文案，链接、`key`、密码、到期时刻都不进 DOM。
+
+尚未验证（下一步要做的）：
+
+- AAB 的 SHA256 未与权威值比对；清单里的包名 `com.gnvqquest.questgame` 与 Play Console 应用的对应关系由人工在控制台确认；`remote/3028` 是否就是 kl-1090 的 VPS 也没法从本地数据核对。
+
+已验证（2026-12-07 晚，用户实测）：
+
+- **Play Console 文件对话框可以直接选 VPS 上的本地路径**：`C:\Users\Administrator\Downloads\kl-1090-release(5).aab`，上传后解析成功。原先"要靠文件中转站把包搬进 VPS"的整套方案可以彻底放弃。
+
+待定项：
+
+- 本机自动化脚本还没写，需要部署站点地址与鉴权方式。
+
+已定并实现（2026-12-07 晚，用户拍板）：
+
+- **分享链接已过期时，建提审准备任务直接 409**（`src/web/review_workflow.py`）。只拦"明确已过期"；没写有效期（未知）和单元格不完整都不拦，由详情页徽章提示。异常信息不回显单元格内容。
+- **静态资源 `Cache-Control: no-cache, must-revalidate`**（`src/web/app.py` 的 `NoCacheStaticFiles`）：新增或改名的 JS 模块不再被旧缓存挡住。
+- **清理死代码**：`src/web/artifact_staging.py`、`src/config.py` 的 7 个 `artifact_*` 字段、`tests/unit/test_artifact_staging.py`（`httpx` 保留，见上）。
+- **修掉 6 项长期失败的基线测试**：`tests/test_bot_service.py` 两项与 `tests/test_refresher_diff.py` 四项都是**测试过时**——前者还在断言 PTB 自带的 `updater.start_polling()`（早已改成自有 polling 循环），后者还在断言 refresher 内联的 hydrate 逻辑（早已迁到 `Store.hydrate_project_state`）。测试已改成断言当前设计，其中 hydrate 几项改用真 Store，避免"转发一次就把断言绕过去"。
