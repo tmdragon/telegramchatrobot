@@ -100,6 +100,31 @@ def render_unmatched_alert(
     return "\n".join(lines)
 
 
+def render_gp_notify_alert(
+    *,
+    project_id: str,
+    error: str,
+    now: datetime,
+) -> str:
+    """给 gp-packer-server 发通知失败时的告警（发管理员群）。
+
+    项目本身已经创建成功（这不影响创建），只是对方没收到 App ID 变更通知。
+    """
+    pid = escape_code_entity(project_id)
+    err = escape_markdown_v2(error or "unknown error")
+    lines = [
+        "⚠️ *gp-packer 通知发送失败*",
+        f"▸ 项目编号：`{pid}`",
+        f"▸ 错误：{err}",
+        "",
+        "项目已创建成功（不受影响），但 gp-packer-server 没收到 App ID 变更通知。",
+        "请检查：token 是否带 notifications 授权 / 网络 / 对方限流（60 次每分钟）。",
+        "",
+        f"— `{now.astimezone(DISPLAY_TZ).strftime('%m-%d %H:%M')}` 通知接口",
+    ]
+    return "\n".join(lines)
+
+
 def render_ad_conflict_alert(
     *,
     project_id: str,

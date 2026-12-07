@@ -77,6 +77,7 @@ src/
 - **`bot_service=None` is a valid state** for `create_app(...)` — `/api/mappings/{id}/test-send` returns 503 "Telegram bot not configured" when unset. Don't crash on `None`.
 - **对外接口 `/api/v1`**（`src/web/routes/public_api.py`）：只有 `cfg.public_api_key` 非空时才注册路由（没配 = 外部访问 404）。KEY 三种带法：`Authorization: Bearer` / `X-API-Key` / `?key=`；比对用 `hmac.compare_digest`。只返回项目名称/开关服地址/ADJUST KEY/包名/B 入口名称，不外泄状态、群、支付。文档见 [docs/public-api.md](docs/public-api.md)。
 - **通知接口 `/api/v1/notify/project`**（`src/web/routes/notify_api.py`）：外部服务器 POST 通知 → 匹配项目 → 机器人把 APK 下载地址发到该项目的客户群。只有 `cfg.notify_api_key` 非空时才注册路由；用**独立一把 KEY**（跟只读查询接口分开，因为有副作用）。匹配规则在 `src/web/notify_match.py`（精确 → 唯一模糊，模糊多命中返 409），消息模板在 `src/bot/notify_templates.py`，去重日志在 `src/store/notify_log.py`。KEY 提取/校验共用 `src/web/auth.py`。文档见 [docs/notify-api.md](docs/notify-api.md)。
+- **gp-packer 通知**（`src/web/gp_notify.py`）：创建项目成功（`POST /api/projects` 把行写进 sheet 之后）→ 后台任务给 gp-packer-server 发 `POST /api/v1/notifications`（`appid`=项目编号原样，`type=created`）。**通知失败绝不影响创建**：只写 `src/store/gp_notify_log.py` + 告警管理员群（`alert_gp_notify_failed`）。复用 `cfg.gp_packer_token`（同一把 Bearer，需要对方给 `notifications` 授权）；429 退避重试，4xx 不重试。文档见 [docs/gp-packer-notify.md](docs/gp-packer-notify.md)。
 
 ## Tests
 

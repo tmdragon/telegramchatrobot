@@ -21,6 +21,7 @@ from src.config import AppConfig
 from src.sheets.repo import SheetRepo
 from src.sheets.mapping_repo import MappingRepo
 from src.store.db import Store
+from src.store.gp_notify_log import GpNotifyLog
 from src.store.notify_log import NotifyLog
 from src.web.filters import humanize_duration, payment_badge, status_badge
 
@@ -143,6 +144,17 @@ def create_app(
         except Exception:  # noqa: BLE001
             notify_log = None
     app.state.notify_log = notify_log
+
+    # gp-packer 通知发送记录:创建项目后给对方发通知的结果(成功/失败都记)。
+    gp_notify_log = None
+    db_path = getattr(store, "db_path", None)
+    if db_path is not None:
+        try:
+            gp_notify_log = GpNotifyLog(db_path)
+            gp_notify_log.init_schema()
+        except Exception:  # noqa: BLE001
+            gp_notify_log = None
+    app.state.gp_notify_log = gp_notify_log
 
     # Jinja2 环境（autoescape 默认 on：.html/.xml/.htm；这里强制 on 更稳）
     templates = Jinja2Templates(directory=TEMPLATES_DIR)
