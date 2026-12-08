@@ -31,6 +31,7 @@
         <label class="vps-label" for="vps-note">备注</label>
         <input type="text" id="vps-note" placeholder="选填">
         <button type="submit">添加机器</button>
+        <button type="button" id="vps-import-btn">从表格导入已有 VPS</button>
       </div>
     </form>
   </section>
@@ -92,6 +93,15 @@
       </tr>`;
     }).join('');
   }
+
+  document.getElementById('vps-import-btn').addEventListener('click', async () => {
+    if (!window.confirm('把表格里已有的 VPS 单元格导入成机器并绑定项目？已绑过的项目会跳过。')) return;
+    const response = await fetch('/api/vps/machines/import-from-sheet', { method: 'POST' });
+    const data = await response.json();
+    if (!response.ok) { msg.textContent = data.detail || '导入失败'; return; }
+    msg.textContent = `导入完成：新建 ${data.created.length} 台，跳过 ${data.skipped.length} 个项目。`;
+    await loadMachines();
+  });
 
   document.getElementById('vps-parse-btn').addEventListener('click', async () => {
     const text = document.getElementById('vps-share-text').value;

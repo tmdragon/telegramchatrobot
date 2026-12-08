@@ -42,6 +42,7 @@ class MachineBody(BaseModel):
     password: str
     external_no: Optional[str] = None
     note: Optional[str] = None
+    expires_at: Optional[str] = None
 
 
 class ParseBody(BaseModel):
@@ -125,6 +126,54 @@ async def parse_machine(request: Request):
     return parse_share_text(body.text)
 
 
+@router.post("/machines/import-from-sheet")
+def import_from_sheet(request: Request):
+    """把表格里已有的 VPS 单元格导入成机器并绑定项目（一次性迁移用）。
+
+    只导入「还没绑机器」的项目；已经绑了的一律跳过，不会重复建。
+    """
+    _identity(request)
+    store = _machines(request)
+    cache = getattr(request.app.state, "cache", None)
+    bound = {
+        project_id
+        for machine_id, projects in store.all_bindings().items()
+        for project_id in projects
+    }
+    created, skipped = [], []
+    for project in (cache.list_projects() if cache else []):
+        if project.project_id in bound:
+            skipped.append(project.project_id)
+            continue
+        cell = next(
+            (
+                field
+                for sheet in project.sheets
+                for field in sheet.fields
+                if field.recognized_as == "vps_info" and str(field.value or "").strip()
+            ),
+            None,
+        )
+        if cell is None:
+            skipped.append(project.project_id)
+            continue
+        parsed = parse_share_text(str(cell.value))
+        if not parsed["ok"] or not parsed["share_url"] or not parsed["password"]:
+            skipped.append(project.project_id)
+            continue
+        machine = store.create(
+            provider=parsed["provider"] or PROVIDER_EXTERNAL,
+            share_url=parsed["share_url"],
+            password=parsed["password"],
+            external_no=parsed["external_no"],
+            note="从表格导入",
+            expires_at=parsed["expires_at"],
+        )
+        store.bind(machine["machine_id"], project.project_id)
+        created.append({"machine_id": machine["machine_id"], "project_id": project.project_id})
+    return {"ok": True, "created": created, "skipped": skipped}
+
+
 @router.post("/machines", status_code=201)
 async def create_machine(request: Request):
     _identity(request)
@@ -140,6 +189,7 @@ async def create_machine(request: Request):
         password=body.password.strip(),
         external_no=(body.external_no or "").strip() or None,
         note=(body.note or "").strip() or None,
+        expires_at=body.expires_at,
     )
     return _view(machine, {"occupied": False, "projects": [], "reasons": {}}, [])
 
