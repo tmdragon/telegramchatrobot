@@ -24,6 +24,19 @@ VPS_CELL = (
 )
 
 
+def _bind_machine(app, project_id: str = "PRJ-1") -> str:
+    """第 ② 步之后建任务要求项目绑定一台机器（机器表是唯一来源）。"""
+    store = getattr(app.state, "vps_machine_store", None)
+    if store is None:
+        return ""
+    machine = store.create(
+        provider="kuniao", share_url="https://host.invalid/i/remote/1?type=share&key=K",
+        password="PW", external_no="1",
+    )
+    store.bind(machine["machine_id"], project_id)
+    return machine["machine_id"]
+
+
 def _project() -> Project:
     return Project(
         project_id="PRJ-1",
@@ -52,6 +65,7 @@ def env(tmp_path):
     cfg.review_api_key = "correct-token"
     cfg.review_vps_report_secret = "s" * 32
     app = create_app(cfg, store, MagicMock(), MagicMock())
+    _bind_machine(app)
     app.state.cache = cache
     app.state.review_workflow.cache = cache
     app.state.review_build_store = build_store

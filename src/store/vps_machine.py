@@ -25,6 +25,7 @@ CREATE TABLE IF NOT EXISTS vps_machine (
     note         TEXT,
     enabled      INTEGER NOT NULL DEFAULT 1,
     deleted      INTEGER NOT NULL DEFAULT 0,
+    expires_at   TEXT,
     created_at   TEXT NOT NULL,
     updated_at   TEXT NOT NULL
 );
@@ -40,7 +41,7 @@ _MACHINE_ID_RE = re.compile(r"^VPS-(\d{3,})$")
 
 COLUMNS = (
     "machine_id", "provider", "external_no", "share_url", "password", "note",
-    "enabled", "deleted", "created_at", "updated_at",
+    "enabled", "deleted", "expires_at", "created_at", "updated_at",
 )
 _COLUMNS_SQL = ", ".join(COLUMNS)
 
@@ -68,6 +69,10 @@ class VpsMachineStore:
     def init_schema(self) -> None:
         with self._conn() as conn:
             conn.executescript(SCHEMA)
+            # 老库补列（第 ① 步建表时还没有 expires_at）。
+            cols = {r["name"] for r in conn.execute("PRAGMA table_info(vps_machine)")}
+            if "expires_at" not in cols:
+                conn.execute("ALTER TABLE vps_machine ADD COLUMN expires_at TEXT")
             conn.commit()
 
     # ---------- 机器 ----------
@@ -88,14 +93,15 @@ class VpsMachineStore:
         external_no: Optional[str] = None,
         note: Optional[str] = None,
         enabled: bool = True,
+        expires_at: Optional[str] = None,
     ) -> dict:
         machine_id = self.next_machine_id()
         now = _now()
         with self._conn() as conn:
             conn.execute(
-                f"INSERT INTO vps_machine ({_COLUMNS_SQL}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                f"INSERT INTO vps_machine ({_COLUMNS_SQL}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (machine_id, provider, external_no, share_url, password, note,
-                 1 if enabled else 0, 0, now, now),
+                 1 if enabled else 0, 0, expires_at, now, now),
             )
             conn.commit()
         return self.get(machine_id)

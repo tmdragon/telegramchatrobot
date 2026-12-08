@@ -67,6 +67,7 @@ class ReviewWorker:
         registry: ReportRegistry,
         builds: BuildCoordinator | None = None,
         retries=None,
+        machines=None,
         artifact_type: str = "aab",
         desktop_factory: Callable[[str, str], Any] | None = None,
         on_start_review: Callable[[str], Any] | None = None,
@@ -80,6 +81,8 @@ class ReviewWorker:
         self._desktop_factory = desktop_factory or self._default_desktop
         # 「用户点了重试」的请求记录；None = 没接，重试功能不可用（失败任务不会被自动重试）。
         self._retries = retries
+        # VPS 机器表；None = 没接，退回读表格里的 vps_info 列。
+        self._machines = machines
         # 「开始提审」的钩子：把项目状态写回表格（写「复审中」）。失败不连累任务。
         self._on_start_review = on_start_review
         self._lock = asyncio.Lock()
@@ -371,8 +374,16 @@ class ReviewWorker:
         return access, link
 
     def _resolve_access(self, task: ReviewTask):
-        """从项目快照里解析出唯一的 VPS 访问信息（不碰 gp-packer）。"""
-        from src.web.vps_info import VpsInfoError, parse_vps_info
+        """拿到这个任务要用的 VPS 访问信息。
+
+        机器表是唯一来源：任务上的 ``vps_id`` 就是机器编号。旧任务（机器表上线前建的）
+        的 vps_id 是「表格那一格」的派生 id，退回读表格，保证历史任务还能重试。
+        """
+        from src.web.vps_info import VpsInfoError, VpsAccess, parse_vps_info
+
+        machine = self._machines.get(task.vps_id) if self._machines is not None else None
+        if machine is not None and machine["enabled"] and not machine["deleted"]:
+            return VpsAccess(url=machine["share_url"], password=machine["password"])
 
         project = self._cache.get(task.project_id)
         if project is None:

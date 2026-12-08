@@ -1553,3 +1553,16 @@ a.chip:hover {
   border: 1px solid var(--c-border-soft);
   border-radius: var(--r-sm);
 }
+/* 项目详情页：VPS 机器绑定面板 */
+.vps-bind {
+  margin-bottom: var(--s-5);
+  padding: var(--s-3) var(--s-4);
+  background: var(--c-surface);
+  border: 1px solid var(--c-border);
+  border-radius: var(--r-md);
+}
+.vps-bind__title { margin: 0 0 var(--s-1); font-size: 16px; }
+.vps-bind__hint { margin: 0 0 var(--s-2); font-size: 12px; color: var(--c-text-muted); }
+.vps-bind__row { display: flex; align-items: center; gap: var(--s-2); flex-wrap: wrap; }
+.vps-bind__row select { min-width: 260px; padding: 4px 8px; font: inherit; font-size: 13px; }
+#vps-bind-message:not(:empty) { margin-top: var(--s-2); font-size: 13px; color: var(--c-text-muted); }

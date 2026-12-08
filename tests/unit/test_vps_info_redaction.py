@@ -66,10 +66,10 @@ def test_vps_candidates_are_declared_and_detected():
     assert detector.find_column(VPS_INFO_CANDIDATES) == 2
 
 
-def test_vps_info_is_secret_but_editable():
+def test_vps_info_is_secret_and_now_read_only():
     assert "vps_info" in SECRET_RECOGNIZED_AS
-    # 可编辑：不再属于锁定集合（锁定集合只挡 project_id）。
-    assert "vps_info" not in LOCKED_RECOGNIZED_AS
+    # 第 ② 步：机器表（/vps）是唯一来源，表格这一列退化为只读展示。
+    assert "vps_info" in LOCKED_RECOGNIZED_AS
 
 
 def test_cold_start_hydrate_recognises_vps_info(tmp_path):
@@ -108,7 +108,7 @@ def test_project_detail_api_never_returns_the_vps_value():
     vps = next(f for f in fields if f["recognized_as"] == "vps_info")
     assert vps["value"] == "已配置"
     assert vps["secret"] is True
-    assert vps["editable"] is True
+    assert vps["editable"] is False
 
 
 def test_project_detail_api_reports_an_empty_vps_column_as_not_configured():
@@ -133,57 +133,60 @@ def test_project_page_does_not_render_the_vps_value():
     assert 'data-secret="true"' in page.text
 
 
-def test_raw_endpoint_returns_the_value_only_for_secret_fields():
+def test_raw_endpoint_requires_identity_and_only_serves_secret_fields():
+    """第 ③ 步：/raw 过去没有应用层鉴权，现在要提审工作台身份。"""
     client, cache, _ = _app()
     cache.replace([_project()])
 
-    revealed = client.get(f"/api/projects/PRJ-001/fields/{VPS_FIELD_ID}/raw")
+    anonymous = client.get(f"/api/projects/PRJ-001/fields/{VPS_FIELD_ID}/raw")
+    assert anonymous.status_code == 401
+    assert "SECRET" not in anonymous.text
+
+    client.app.state.review_api_key = "test-key"
+    revealed = client.get(
+        f"/api/projects/PRJ-001/fields/{VPS_FIELD_ID}/raw",
+        headers={"X-Review-API-Key": "test-key"},
+    )
     assert revealed.status_code == 200
     assert revealed.json()["value"] == SECRET
 
-    not_secret = client.get(f"/api/projects/PRJ-001/fields/{PID_FIELD_ID}/raw")
+    not_secret = client.get(f"/api/projects/PRJ-001/fields/{PID_FIELD_ID}/raw",
+                             headers={"X-Review-API-Key": "test-key"})
     assert not_secret.status_code == 400
     assert "SECRET" not in not_secret.text
 
-    missing = client.get("/api/projects/PRJ-001/fields/ss1::项目主表::9::9/raw")
+    missing = client.get("/api/projects/PRJ-001/fields/ss1::项目主表::9::9/raw",
+                         headers={"X-Review-API-Key": "test-key"})
     assert missing.status_code == 404
 
-    unknown_project = client.get(f"/api/projects/PRJ-NOPE/fields/{VPS_FIELD_ID}/raw")
+    unknown_project = client.get(f"/api/projects/PRJ-NOPE/fields/{VPS_FIELD_ID}/raw",
+                                 headers={"X-Review-API-Key": "test-key"})
     assert unknown_project.status_code == 404
 
 
-def test_vps_field_can_be_edited_and_the_response_stays_masked():
-    client, cache, sheet_repo = _app()
+def test_vps_field_can_be_edited_and_the_response_stays_masked(client=None):
+    """第 ② 步：表格里的 VPS 列只读，内联编辑直接被锁挡掉（400）。"""
+    client, cache, _ = _app()
     cache.replace([_project()])
-    sheet_repo.update_cell.return_value = "https://new.invalid/remote?key=NEW"
-
     response = client.put(
         f"/api/projects/PRJ-001/fields/{VPS_FIELD_ID}",
         json={"new_value": "https://new.invalid/remote?key=NEW"},
     )
-
-    assert response.status_code == 200
-    assert response.json()["value"] == "已配置"
-    assert "NEW" not in response.text
+    assert response.status_code == 400
+    assert "locked" in response.json()["detail"]
     assert "SECRET" not in response.text
-    # 真的写到了 Sheet：列名、行号、列号、新值都传给了 update_cell。
-    sheet_repo.update_cell.assert_called_once_with(
-        "ss1", "项目主表", 2, 2, "https://new.invalid/remote?key=NEW"
-    )
 
 
-def test_failed_vps_write_returns_a_masked_original_value():
-    client, cache, sheet_repo = _app()
+def test_failed_vps_write_returns_a_masked_original_value(client=None):
+    """第 ② 步：表格里的 VPS 列只读，内联编辑直接被锁挡掉（400）。"""
+    client, cache, _ = _app()
     cache.replace([_project()])
-    sheet_repo.update_cell.side_effect = WriteVerificationError("write verification failed")
-
     response = client.put(
         f"/api/projects/PRJ-001/fields/{VPS_FIELD_ID}",
         json={"new_value": "https://new.invalid/remote?key=NEW"},
     )
-
-    assert response.status_code == 409
-    assert response.json()["original_value"] == "已配置"
+    assert response.status_code == 400
+    assert "locked" in response.json()["detail"]
     assert "SECRET" not in response.text
 
 

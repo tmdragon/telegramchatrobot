@@ -152,6 +152,11 @@ def main(argv: list[str] | None = None) -> int:
 
     review_retry_store = ReviewRetryStore(store.db_path)
     review_retry_store.init_schema()
+    # VPS 机器表：机器的唯一来源（建任务与 worker 都读它）。
+    from src.store.vps_machine import VpsMachineStore
+
+    vps_machine_store = VpsMachineStore(store.db_path)
+    vps_machine_store.init_schema()
 
     # 「开始提审」要把项目状态写回表格，失败还要告警管理员群——告警通道挂在 app.state 上，
     # 而 worker 必须在 create_app 之前建好（scheduler 要带着它进去），所以延迟取 app。
@@ -193,7 +198,7 @@ def main(argv: list[str] | None = None) -> int:
             print("[review-worker] gp-packer 没配置，拿不到下载链接，不启动")
         else:
             review_worker = ReviewWorker(
-                workflow=ReviewWorkflow(store, cache),
+                workflow=ReviewWorkflow(store, cache, machines=vps_machine_store),
                 cache=cache,
                 gp_packer_client=gp_packer_client,
                 callback_base_url=cfg.review_callback_base_url,
@@ -206,6 +211,7 @@ def main(argv: list[str] | None = None) -> int:
                     callback_base_url=cfg.review_callback_base_url,
                 ),
                 retries=review_retry_store,
+                machines=vps_machine_store,
                 # 领取任务 = 开始提审 → 状态写「复审中」。
                 on_start_review=mark_review_started,
             )
@@ -237,6 +243,8 @@ def main(argv: list[str] | None = None) -> int:
     app.state.review_build_store = review_build_store
     # 与 worker 共用同一个重试请求表实例。
     app.state.review_retry_store = review_retry_store
+    app.state.vps_machine_store = vps_machine_store
+    app.state.review_workflow.machines = vps_machine_store
     app.state.broadcast_svc = broadcast_svc
     app.state.refresher = refresher  # 复用 scheduler 用的同一个实例
     app.state.scheduler_cfg = scheduler_cfg  # 商店监测手动触发用

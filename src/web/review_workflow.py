@@ -22,6 +22,20 @@ from src.web.cache import ProjectCache
 VPS_LABEL = "项目 VPS"
 
 
+def _machine_expired(machine: dict) -> bool:
+    """机器的分享链接是否**明确**已过期（没写有效期 = 未知，不拦）。"""
+    raw = machine.get("expires_at")
+    if not raw:
+        return False
+    try:
+        expires = datetime.fromisoformat(raw)
+    except ValueError:
+        return False
+    if expires.tzinfo is None:
+        expires = expires.replace(tzinfo=timezone.utc)
+    return datetime.now(timezone.utc) >= expires
+
+
 class ReviewWorkflowError(Exception):
     def __init__(self, status_code: int, detail: str):
         self.status_code = status_code
@@ -43,9 +57,11 @@ def publish_idempotency_key(
 
 
 class ReviewWorkflow:
-    def __init__(self, store: Store, cache: ProjectCache):
+    def __init__(self, store: Store, cache: ProjectCache, machines=None):
         self.store = store
         self.cache = cache
+        # VPS 机器表（唯一来源）。None = 没接，退回读表格里的 vps_info 列。
+        self.machines = machines
 
     # ---------- 既有 prepare 流程（VPS 改由项目数据提供） ----------
 
@@ -57,22 +73,40 @@ class ReviewWorkflow:
         project = self.cache.get(project_id)
         if project is None:
             raise ReviewWorkflowError(404, f"project {project_id} not found")
-        configured = [
-            field
-            for sheet in project.sheets
-            for field in sheet.fields
-            if field.recognized_as == "vps_info" and str(field.value or "").strip()
-        ]
-        if len(configured) != 1:
-            raise ReviewWorkflowError(409, "project must have exactly one configured VPS")
-        field = configured[0]
-        # 分享链接过期了远程桌面就打不开，任务建了也没法推进：直接拦住，让人去表格里换一条。
-        # 只拦"明确已过期"；没写有效期（未知）不拦，单元格不完整也不拦——那两种情况由
-        # 详情页徽章提示，不在这里扩大拦截面。异常信息不回显单元格内容。
-        if self._vps_share_link_expired(field.value):
-            raise ReviewWorkflowError(
-                409, "VPS share link has expired; update vps_info in the project sheet"
-            )
+        # 机器表是唯一来源：项目必须**恰好绑定一台**可用机器。
+        if self.machines is not None:
+            bound = [
+                m for m in self.machines.machines_of_project(project_id)
+                if m and m["enabled"] and not m["deleted"]
+            ]
+            if len(bound) != 1:
+                raise ReviewWorkflowError(
+                    409, "project must be bound to exactly one VPS machine (see /vps)"
+                )
+            machine = bound[0]
+            if _machine_expired(machine):
+                raise ReviewWorkflowError(
+                    409, "VPS share link has expired; update it in VPS 管理"
+                )
+            vps_id = machine["machine_id"]
+        else:
+            # 兼容：没接机器表时仍按表格里的 vps_info 列判定（老部署/单测）。
+            configured = [
+                field
+                for sheet in project.sheets
+                for field in sheet.fields
+                if field.recognized_as == "vps_info" and str(field.value or "").strip()
+            ]
+            if len(configured) != 1:
+                raise ReviewWorkflowError(409, "project must have exactly one configured VPS")
+            field = configured[0]
+            if self._vps_share_link_expired(field.value):
+                raise ReviewWorkflowError(
+                    409, "VPS share link has expired; update vps_info in the project sheet"
+                )
+            identity = f"{project_id}:{field.name}:{field.column_index}"
+            vps_id = "vps-" + hashlib.sha256(identity.encode("utf-8")).hexdigest()[:24]
+        # 已有任务在跑就不要再排一条：同一台 VPS 跑两遍没有意义。
         # 已经有「排队中」（零步骤 + waiting_human）的任务则直接复用它 —— 重复点
         # 「创建任务」不该堆出一串任务。
         # 同项目已有任务在跑时**不拦**：新任务照样建出来排队，等前一条跑完由 worker
@@ -87,10 +121,7 @@ class ReviewWorkflow:
         if pending:
             pending.sort(key=lambda task: task.created_at)
             return pending[0]
-        # vps_id 只依赖项目、列名和列号：行号会随表内插行变化，用它会让历史任务的引用失效。
-        identity = f"{project_id}:{field.name}:{field.column_index}"
-        vps_id = "vps-" + hashlib.sha256(identity.encode("utf-8")).hexdigest()[:24]
-        # host 留空：凭据只留在项目数据里，不复制进 review_vps。
+        # host 留空：凭据只留在机器表 / 项目数据里，不复制进 review_vps。
         self.store.save_review_vps(ReviewVps(vps_id, VPS_LABEL, "", project_id, True))
         now = datetime.now(timezone.utc)
         task = ReviewTask(str(uuid.uuid4()), project_id, vps_id, "waiting_human", source, now, now)

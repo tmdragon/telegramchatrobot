@@ -705,7 +705,23 @@ def _mask_if_secret(field, value):
 
 @router.get("/projects/{project_id}/fields/{field_id}/raw")
 async def get_field_raw(request: Request, project_id: str, field_id: str):
-    """按需返回敏感字段的原值。默认屏蔽，只有页面点了"显示/编辑"才调这个接口。"""
+    """按需返回敏感字段的原值。默认屏蔽，只有页面点了"显示/编辑"才调这个接口。
+
+    2026-12-08 收紧：这个接口过去没有应用层鉴权，任何能过 nginx Basic Auth 的人都能读到
+    整格凭据（分享链接里的 key + 访问密码）。现在要求提审工作台那套身份
+    （会话 cookie 或 `X-Review-API-Key`），并把每次读取写进审计。
+    """
+    from src.web.review_auth import SESSION_COOKIE, authenticate
+
+    identity = authenticate(
+        request.app.state.store,
+        getattr(request.app.state, "review_api_key", ""),
+        request.headers.get("x-review-api-key"),
+        request.cookies.get(SESSION_COOKIE),
+    )
+    if identity is None:
+        raise HTTPException(status_code=401, detail="review API authentication required")
+    actor, actor_id = identity
     app = request.app
     cache = app.state.cache
     if cache is None or cache.empty():
@@ -719,6 +735,17 @@ async def get_field_raw(request: Request, project_id: str, field_id: str):
         raise HTTPException(status_code=404, detail="field not in current snapshot")
     if field.recognized_as not in SECRET_RECOGNIZED_AS:
         raise HTTPException(status_code=400, detail="field is not a secret field")
+    from datetime import datetime, timezone
+    from uuid import uuid4
+
+    from src.models.review import ReviewAudit
+
+    app.state.store.append_review_audit(
+        ReviewAudit(
+            str(uuid4()), f"field:{project_id}", actor, "secret_field_revealed",
+            datetime.now(timezone.utc), actor_id=actor_id, after=field.recognized_as or "",
+        )
+    )
     return {"field_id": field_id, "name": field.name, "value": field.value}
 
 

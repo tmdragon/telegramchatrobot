@@ -174,6 +174,21 @@ async def project_detail(request: Request, project_id: str):
     store = app.state.store
     gp_hash = store.get_gp_packer_hash(project_id) if store else None
 
+    # VPS 机器：机器表是唯一来源，详情页只做「选哪台」的绑定。
+    machine_store = getattr(app.state, "vps_machine_store", None)
+    vps_machines = []
+    bound_machine_ids: list[str] = []
+    if machine_store is not None:
+        from src.web.vps_share_link import PROVIDER_LABELS
+
+        for m in machine_store.list_machines():
+            vps_machines.append({
+                "machine_id": m["machine_id"],
+                "label": f"{m['machine_id']} · {PROVIDER_LABELS.get(m['provider'], m['provider'])}"
+                         + (f" · {m['external_no']}" if m["external_no"] else ""),
+            })
+        bound_machine_ids = [m["machine_id"] for m in machine_store.machines_of_project(project_id)]
+
     return templates.TemplateResponse(
         request=request, name="project_detail.html",
         context={
@@ -183,6 +198,8 @@ async def project_detail(request: Request, project_id: str):
             "last_refresh_at": last.isoformat() if last else None,
             "last_refresh_human": last_human,
             "gp_hash": gp_hash,
+            "vps_machines": vps_machines,
+            "bound_machine_ids": bound_machine_ids,
             "errors": [],
         },
     )

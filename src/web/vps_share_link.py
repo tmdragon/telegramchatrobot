@@ -42,13 +42,13 @@ def detect_provider(url: str) -> Optional[str]:
 def parse_share_text(text: str) -> dict:
     """解析粘贴的内容。
 
-    Returns: ``{"ok": bool, "share_url", "password", "provider", "external_no", "error"}``
-    —— 认不出的字段留空串/None，由用户补。
+    Returns: ``{"ok", "share_url", "password", "provider", "external_no", "expires_at", "error"}``
+    —— 认不出的字段留空串/None，由用户补。``expires_at`` 是 ISO8601（带 +08:00）或 None。
     """
     raw = (text or "").strip()
     if not raw:
         return {"ok": False, "error": "内容为空", "share_url": "", "password": "",
-                "provider": None, "external_no": None}
+                "provider": None, "external_no": None, "expires_at": None}
     try:
         access = parse_vps_info(raw)
     except VpsInfoError as exc:
@@ -56,12 +56,13 @@ def parse_share_text(text: str) -> dict:
         url_match = re.search(r"https?://\S+", raw)
         if not url_match:
             return {"ok": False, "error": str(exc), "share_url": "", "password": "",
-                    "provider": None, "external_no": None}
+                    "provider": None, "external_no": None, "expires_at": None}
         url = url_match.group(0)
         return {
             "ok": True, "error": "", "share_url": url, "password": "",
             "provider": detect_provider(url),
             "external_no": _external_no(url),
+            "expires_at": None,
         }
     return {
         "ok": True,
@@ -70,6 +71,7 @@ def parse_share_text(text: str) -> dict:
         "password": access.password,
         "provider": detect_provider(access.url),
         "external_no": _external_no(access.url),
+        "expires_at": access.expires_at.isoformat() if access.expires_at else None,
     }
 
 

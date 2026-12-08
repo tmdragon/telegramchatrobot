@@ -23,6 +23,22 @@
     </div>
   </header>
 
+  <section class="vps-bind">
+    <h2 class="vps-bind__title">VPS 机器</h2>
+    <p class="vps-bind__hint">提审任务用的是这里选定的机器；机器的链接与密码在「VPS 管理」页维护，表格里的 VPS 列已只读。</p>
+    <div class="vps-bind__row">
+      <select id="vps-bind-select" data-project-id="{{ project.project_id }}">
+        <option value="">— 未绑定 —</option>
+        {% for machine in vps_machines %}
+        <option value="{{ machine.machine_id }}" {% if machine.machine_id in bound_machine_ids %}selected{% endif %}>{{ machine.label }}</option>
+        {% endfor %}
+      </select>
+      <button type="button" id="vps-bind-save">保存</button>
+      <a href="/vps">去 VPS 管理</a>
+    </div>
+    <div id="vps-bind-message" role="status" aria-live="polite"></div>
+  </section>
+
   {% for sheet in project.sheets %}
     <section class="sheet-section" data-sheet-name="{{ sheet.sheet_name }}">
       <h2 class="sheet-section__title">{{ sheet.sheet_name }}</h2>
@@ -270,6 +286,47 @@
           btn.textContent = original;
         }
       });
+    });
+  })();
+
+  // VPS 机器绑定：一个项目只绑一台；先解绑旧的再绑新的。
+  (function () {
+    const select = document.getElementById('vps-bind-select');
+    const save = document.getElementById('vps-bind-save');
+    const box = document.getElementById('vps-bind-message');
+    if (!select || !save) return;
+    const projectId = select.dataset.projectId;
+    const initial = select.value;
+    save.addEventListener('click', async () => {
+      const target = select.value;
+      save.disabled = true;
+      box.textContent = '';
+      try {
+        if (initial && initial !== target) {
+          await fetch('/api/vps/machines/' + encodeURIComponent(initial) + '/unbind', {
+            method: 'POST', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ project_id: projectId }),
+          });
+        }
+        if (target && target !== initial) {
+          const response = await fetch('/api/vps/machines/' + encodeURIComponent(target) + '/bind', {
+            method: 'POST', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ project_id: projectId }),
+          });
+          if (!response.ok) {
+            const data = await response.json();
+            throw new Error(data.detail || '绑定失败');
+          }
+        }
+        box.textContent = target ? ('已绑定 ' + target + '。') : '已解绑。';
+        setTimeout(() => window.location.reload(), 600);
+      } catch (e) {
+        box.textContent = String(e.message).indexOf('authentication') >= 0
+          ? '需要先登录：请到「提审工作台」登录后再绑定。'
+          : e.message;
+      } finally {
+        save.disabled = false;
+      }
     });
   })();
 </script>

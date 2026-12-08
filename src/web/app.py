@@ -133,6 +133,7 @@ def create_app(
     from src.web.review_workflow import ReviewWorkflow
     app.state.cache = ProjectCache()
     app.state.review_workflow = ReviewWorkflow(store, app.state.cache)
+    # 机器表在下面建好后再挂上（start_task 靠它判定项目绑了哪台机器）。
     app.state.broadcast_svc = None  # Phase 3 注入 BroadcastSvc
     app.state.broadcast_cfg = broadcast_cfg  # Phase 3 注入 BroadcastConfig(scheduler.yaml)
     app.state.gp_packer_client = None  # main.py 注入 GpPackerClient;None = 未配置,API 返回 503
@@ -224,6 +225,7 @@ def create_app(
         except Exception:
             vps_machine_store = None
     app.state.vps_machine_store = vps_machine_store
+    app.state.review_workflow.machines = vps_machine_store
 
     # Jinja2 环境（autoescape 默认 on：.html/.xml/.htm；这里强制 on 更稳）
     templates = Jinja2Templates(directory=TEMPLATES_DIR)
