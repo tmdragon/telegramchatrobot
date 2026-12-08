@@ -53,15 +53,17 @@
     <h2>机器列表</h2>
     <p class="vps-muted">客户来源 = 项目编号第一个「-」之前的部分（MD-0853 → MD，没有「-」算「无前缀」）。同一台机器上同一来源的已绑定项目数：≤2 绿、3~5 黄、>5 红 —— 只是提示，不拦绑定。</p>
     <div id="vps-message-list" role="status" aria-live="polite"></div>
-    <table class="vps-table">
-      <thead>
-        <tr>
-          <th>系统编号</th><th>来源</th><th>对方编号</th><th>访问链接</th>
-          <th>访问密码</th><th>有效期</th><th>关联项目</th><th>客户来源分布</th><th>占用情况</th><th>备注</th><th>操作</th>
-        </tr>
-      </thead>
-      <tbody id="vps-tbody"><tr><td colspan="11">加载中…</td></tr></tbody>
-    </table>
+    <div class="vps-table-wrap">
+      <table class="vps-table">
+        <thead>
+          <tr>
+            <th>系统编号</th><th>来源</th><th>对方编号</th><th>访问链接</th>
+            <th>访问密码</th><th>有效期</th><th>关联项目</th><th>客户来源分布</th><th>占用情况</th><th data-note-col>备注</th><th>操作</th>
+          </tr>
+        </thead>
+        <tbody id="vps-tbody"><tr><td colspan="11">加载中…</td></tr></tbody>
+      </table>
+    </div>
   </section>
 </main>
 <script>
@@ -238,12 +240,16 @@
   async function loadMachines() {
     const response = await fetch('/api/vps/machines');
     const data = await response.json();
+    // 备注整列都空的时候不占地方（有用到才显示），表头和每一行一起收起来。
+    const hasNote = (data.machines || []).some((m) => (m.note || '').trim());
+    for (const th of document.querySelectorAll('[data-note-col]')) th.hidden = !hasNote;
+    const colspan = hasNote ? 11 : 10;
     if (!response.ok) {
-      tbody.innerHTML = `<tr><td colspan="11">${esc(data.detail || '加载失败')}</td></tr>`;
+      tbody.innerHTML = `<tr><td colspan="${colspan}">${esc(data.detail || '加载失败')}</td></tr>`;
       return;
     }
     if (!data.machines.length) {
-      tbody.innerHTML = '<tr><td colspan="11">还没有机器，先在上面加一台。</td></tr>';
+      tbody.innerHTML = `<tr><td colspan="${colspan}">还没有机器，先在上面加一台。</td></tr>`;
       return;
     }
     tbody.innerHTML = data.machines.map((m) => {
@@ -261,10 +267,11 @@
         : '<span class="vps-muted">—</span>';
       return `<tr data-machine-row="${esc(m.machine_id)}">
         <td class="vps-id">${esc(m.machine_id)}</td>
-        <td>${esc(m.provider_label)}</td>
-        <td>${esc(m.external_no) || '<span class="vps-muted">—</span>'}</td>
-        <td class="vps-url"><a href="${esc(m.share_url)}" target="_blank" rel="noreferrer noopener">${esc(m.share_url)}</a></td>
-        <td>${password}</td>
+        <td class="vps-nowrap">${esc(m.provider_label)}</td>
+        <td class="vps-nowrap">${esc(m.external_no) || '<span class="vps-muted">—</span>'}</td>
+        <td class="vps-url"><a href="${esc(m.share_url)}" target="_blank" rel="noreferrer noopener"
+               title="${esc(m.share_url)}（点击在新标签页打开）">${esc(m.share_url)}</a></td>
+        <td class="vps-nowrap">${password}</td>
         <td class="vps-expiry">
           <span class="vps-expiry__badge vps-expiry__badge--${esc(m.expiry.state)}"
                 title="${esc(m.expires_at || '机器表里没有记录有效期')}">${esc(m.expiry.text)}</span>
@@ -304,9 +311,9 @@
           <button type="button" class="vps-projects-open" data-projects-open="${esc(m.machine_id)}">编辑项目</button>
         </td>
         <td class="vps-src-cell">${renderSourceChips(m.source_dist)}</td>
-        <td>${occupied}</td>
-        <td>${esc(m.note) || '<span class="vps-muted">—</span>'}</td>
-        <td><button type="button" class="vps-del-btn" data-del="${esc(m.machine_id)}" data-occupied="${m.occupied}">删除</button></td>
+        <td class="vps-occupied-cell">${occupied}</td>
+        <td class="vps-note" data-note-col${hasNote ? '' : ' hidden'}>${esc(m.note) || '<span class="vps-muted">—</span>'}</td>
+        <td class="vps-ops-cell"><button type="button" class="vps-del-btn" data-del="${esc(m.machine_id)}" data-occupied="${m.occupied}">删除</button></td>
       </tr>`;
     }).join('');
 

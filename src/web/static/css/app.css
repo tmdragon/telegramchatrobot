@@ -1539,7 +1539,35 @@ a.chip:hover {
 .vps-table { width: 100%; border-collapse: collapse; font-size: 13px; }
 .vps-table th, .vps-table td { padding: 6px 8px; border-bottom: 1px solid var(--c-border-soft); text-align: left; vertical-align: top; }
 .vps-id { font-weight: 600; white-space: nowrap; }
-.vps-url { max-width: 320px; word-break: break-all; }
+.vps-url { max-width: 180px; }
+.vps-url a {
+  display: block; max-width: 100%; overflow: hidden;
+  text-overflow: ellipsis; white-space: nowrap;
+}
+/* 机器列表排版：表头不折行、按钮不竖排、链接单行省略、操作按钮贴行底对齐 */
+.vps-table-wrap { max-width: 100%; overflow-x: auto; }
+.vps-table { min-width: 1040px; }
+.vps-table th { white-space: nowrap; }
+/* 表头与行悬停跟后台其它表格（overview / online / groups）保持一致：浅底 + 弱化字色 */
+.vps-table thead th {
+  font-size: 12px; font-weight: 600; color: var(--c-text-muted);
+  background: var(--c-surface-2);
+  border-bottom: 1px solid var(--c-border);
+}
+.vps-table tbody tr { transition: background 0.15s; }
+.vps-table tbody tr:hover { background: var(--c-surface-2); }
+.vps-table tbody tr:last-child td { border-bottom: none; }
+.vps-table [hidden] { display: none !important; }
+.vps-nowrap { white-space: nowrap; }
+/* 「更新链接」「编辑项目」「删除」都落在行底，三者对齐、行高一致 */
+.vps-table td.vps-expiry,
+.vps-table td.vps-projects-cell,
+.vps-table td.vps-ops-cell { vertical-align: bottom; }
+/* 行高统一：关联项目固定两行标签的高度，更多项目在格内滚动 */
+.vps-projects-view { height: 78px; overflow-y: auto; align-items: flex-start; align-content: flex-start; }
+.vps-occupied-cell { max-width: 150px; }
+.vps-note { max-width: 120px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.vps-del-btn, .vps-projects-open, .vps-share-open, .vps-reveal-btn { white-space: nowrap; }
 .vps-occupied { color: var(--c-warning); font-weight: 600; }
 .vps-idle { color: var(--c-success); }
 .vps-muted { color: var(--c-text-subtle); }
@@ -1567,7 +1595,7 @@ a.chip:hover {
 .vps-bind__row select { min-width: 260px; padding: 4px 8px; font: inherit; font-size: 13px; }
 #vps-bind-message:not(:empty) { margin-top: var(--s-2); font-size: 13px; color: var(--c-text-muted); }
 /* 关联项目：每项目一个 chip（占用=琥珀，空闲=绿），行内编辑面板 */
-.vps-projects-cell { min-width: 260px; }
+.vps-projects-cell { min-width: 200px; }
 .vps-projects-view { display: flex; flex-wrap: wrap; gap: 4px; margin-bottom: 4px; }
 .vps-chip {
   display: inline-block;
@@ -1611,7 +1639,7 @@ a.chip:hover {
 .vps-chip--picked { background: var(--c-primary-soft); border-color: var(--c-primary); color: var(--c-primary); }
 .vps-chip__x { margin-left: 4px; padding: 0 4px; font-size: 12px; background: none; border: none; color: inherit; cursor: pointer; }
 /* 有效期标记 + 行内「更新链接」面板 */
-.vps-expiry { min-width: 150px; }
+.vps-expiry { min-width: 130px; }
 .vps-expiry__badge { display: inline-block; padding: 1px 6px; font-size: 12px; border-radius: 999px; border: 1px solid var(--c-border); }
 .vps-expiry__badge--expired { background: var(--c-danger-soft); border-color: var(--c-danger); color: var(--c-danger); font-weight: 600; }
 .vps-expiry__badge--soon { background: var(--c-warning-soft); border-color: var(--c-warning); color: var(--c-warning); font-weight: 600; }
@@ -1654,7 +1682,7 @@ a.chip:hover {
 .vps-chip--src-danger { background: var(--c-danger-soft); border-color: var(--c-danger); color: var(--c-danger); font-weight: 600; }
 /* 这台机器上最集中的那个来源：加粗描边 + 「· 最多」字样 */
 .vps-chip--src-top { border-width: 2px; font-weight: 600; }
-.vps-src-cell { min-width: 140px; }
+.vps-src-cell { min-width: 120px; }
 .vps-src-hint { margin-top: 4px; font-size: 12px; color: var(--c-text-muted); display: flex; flex-wrap: wrap; gap: 4px; align-items: center; }
 .vps-src-hint[hidden] { display: none !important; }
 .vps-src-hint__label { color: var(--c-text-subtle); }
