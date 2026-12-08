@@ -1524,3 +1524,32 @@ a.chip:hover {
 .review-retry-btn:disabled { opacity: 0.6; cursor: wait; }
 .review-retry-hint { font-size: 12px; color: var(--c-text-subtle); }
 .review-retry-note { font-size: 12px; color: var(--c-warning); }
+/* ===== VPS 管理页 ===== */
+.vps-section { margin-bottom: var(--s-6); }
+.vps-section--primary {
+  padding: var(--s-4);
+  background: var(--c-surface);
+  border: 1px solid var(--c-border);
+  border-radius: var(--r-md);
+}
+.vps-label { font-size: 13px; color: var(--c-text-muted); margin-right: var(--s-1); }
+.vps-form-row { display: flex; align-items: center; gap: var(--s-2); flex-wrap: wrap; margin: var(--s-2) 0; }
+.vps-form-row input[type="text"] { min-width: 220px; padding: 4px 8px; font: inherit; font-size: 13px; border: 1px solid var(--c-border); border-radius: var(--r-sm); }
+#vps-share-text { width: 100%; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; }
+.vps-table { width: 100%; border-collapse: collapse; font-size: 13px; }
+.vps-table th, .vps-table td { padding: 6px 8px; border-bottom: 1px solid var(--c-border-soft); text-align: left; vertical-align: top; }
+.vps-id { font-weight: 600; white-space: nowrap; }
+.vps-url { max-width: 320px; word-break: break-all; }
+.vps-occupied { color: var(--c-warning); font-weight: 600; }
+.vps-idle { color: var(--c-success); }
+.vps-muted { color: var(--c-text-subtle); }
+.vps-reveal-btn { padding: 2px 8px; font-size: 12px; background: var(--c-surface-2); border: 1px solid var(--c-border); border-radius: var(--r-sm); cursor: pointer; }
+.vps-del-btn { padding: 2px 10px; font-size: 12px; color: var(--c-danger); background: var(--c-danger-soft); border: 1px solid var(--c-danger); border-radius: var(--r-sm); cursor: pointer; }
+#vps-message:not(:empty), #vps-message-list:not(:empty) {
+  margin: 0 0 var(--s-2);
+  padding: var(--s-2) var(--s-3);
+  font-size: 13px;
+  background: var(--c-surface-2);
+  border: 1px solid var(--c-border-soft);
+  border-radius: var(--r-sm);
+}

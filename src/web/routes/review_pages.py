@@ -72,7 +72,7 @@ def review_login_page(request: Request):
     return request.app.state.templates.TemplateResponse(
         request=request,
         name="review_login.html",
-        context={},
+        context={"next": request.query_params.get("next", "/review")},
     )
 
 
@@ -96,7 +96,11 @@ async def review_login(request: Request):
     limiter.reset(client_key)
     # 会话 cookie 只存 session id；密钥本身不再写进浏览器。
     session = create_session(request.app.state.store, sanitize_actor(form.get("actor")))
-    response = RedirectResponse("/review", status_code=303)
+    # 登录后回到原来想去的页面（只接受站内相对路径，避免变成开放跳转）。
+    next_path = form.get("next") or request.query_params.get("next") or "/review"
+    if not (isinstance(next_path, str) and next_path.startswith("/") and not next_path.startswith("//")):
+        next_path = "/review"
+    response = RedirectResponse(next_path, status_code=303)
     response.set_cookie(
         SESSION_COOKIE,
         session.session_id,

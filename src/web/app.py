@@ -213,6 +213,18 @@ def create_app(
             review_retry_store = None
     app.state.review_retry_store = review_retry_store
 
+    # VPS 机器表：机器的唯一来源（来源/对方编号/链接/密码/备注 + 与项目的多对多绑定）。
+    vps_machine_store = None
+    if db_path is not None:
+        try:
+            from src.store.vps_machine import VpsMachineStore
+
+            vps_machine_store = VpsMachineStore(db_path)
+            vps_machine_store.init_schema()
+        except Exception:
+            vps_machine_store = None
+    app.state.vps_machine_store = vps_machine_store
+
     # Jinja2 环境（autoescape 默认 on：.html/.xml/.htm；这里强制 on 更稳）
     templates = Jinja2Templates(directory=TEMPLATES_DIR)
     templates.env.autoescape = True
@@ -241,6 +253,9 @@ def create_app(
     app.include_router(review_vps_report_routes.router)
     from src.web.routes import review_build_callback as review_build_callback_routes
     app.include_router(review_build_callback_routes.router)
+    from src.web.routes import vps_machines as vps_machines_routes
+    app.include_router(vps_machines_routes.router)
+    app.include_router(vps_machines_routes.pages)
     from src.web.routes import review_pages as review_pages_routes
     app.include_router(review_pages_routes.router)
 
