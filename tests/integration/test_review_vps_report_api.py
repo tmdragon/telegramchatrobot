@@ -85,6 +85,30 @@ def test_canary_accepts_valid_token(env):
     assert response.json() == {"ok": True}
 
 
+def test_arrivals_are_counted_accepted_and_rejected(env):
+    """到达计数只给诊断用：worker 靠它区分「命令没到 VPS」和「到了但被拒」。"""
+    http, app, store, task = env
+    registry = app.state.vps_report_registry
+    registry.reset_arrivals(task.task_id, KIND_CANARY)
+
+    bad = http.post(f"/api/review/vps-canary/{task.task_id}", headers=_header("1.bad"))
+    assert bad.status_code == 401
+    good = http.post(f"/api/review/vps-canary/{task.task_id}",
+                     headers=_header(mint_token(SECRET, task.task_id, KIND_CANARY)))
+    assert good.status_code == 200
+
+    stats = registry.arrivals(task.task_id, KIND_CANARY)
+    assert stats == {"total": 2, "accepted": 1, "rejected": 1}
+
+
+def test_arrival_counting_does_not_change_the_public_response(env):
+    """计数是内部诊断：对外仍然只有同一句 401 文案，不泄露任何信息。"""
+    http, app, store, task = env
+    response = http.post(f"/api/review/vps-canary/{task.task_id}", headers=_header("1.bad"))
+    assert response.status_code == 401
+    assert response.json() == {"detail": UNAUTHORIZED}   # 响应体一个字都没多
+
+
 def test_token_is_single_use(env):
     http, app, store, task = env
     token = mint_token(SECRET, task.task_id, KIND_CANARY)

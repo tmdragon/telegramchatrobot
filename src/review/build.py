@@ -92,8 +92,7 @@ class BuildCoordinator:
             return await self._adopt(task_id, appid, token_hash)
         except GpPackerAuthError as exc:
             raise BuildError(
-                f"gp-packer 拒绝发起构建（HTTP {exc.status}）：token 可能没有 builds 授权，"
-                "需要找对方加授权"
+                await _auth_failure("发起构建", exc, self._gp)
             ) from exc
         except GpPackerRateLimited as exc:
             raise BuildError("gp-packer 限流（429），构建没发出去") from exc
@@ -158,7 +157,7 @@ class BuildCoordinator:
             return None
         except GpPackerAuthError as exc:
             raise BuildError(
-                f"查构建状态被拒（HTTP {exc.status}）：token 可能没有 builds 授权"
+                await _auth_failure("查构建状态", exc, self._gp)
             ) from exc
         except GpPackerError as exc:
             # 网络抖动不该判任务失败：下一轮再试，超总时长才失败。
@@ -194,6 +193,27 @@ def _as_int(value: Any) -> Optional[int]:
         return int(value)
     except (TypeError, ValueError):
         return None
+
+
+async def _auth_failure(action: str, exc: GpPackerAuthError, gp) -> str:
+    """401/403 的报错：把对方原话和当前 token 的授权一起写出来。
+
+    2026-12-08 线上踩过：403 一律被写成「token 可能没有 builds 授权」，但事后只读查
+    ``GET /api/v1/me`` 发现 token 是有 ``builds:*`` 的——真正原因当时没留下来。
+    这里只发一次只读的 ``/api/v1/me``（不发起构建），把证据钉在报错里。
+    """
+    detail = (getattr(exc, "detail", None) or "").strip()
+    grants = ""
+    try:
+        me = await gp.get_me()
+        if isinstance(me, dict):
+            grants = ",".join(str(g) for g in (me.get("grants") or []))
+    except Exception:  # noqa: BLE001 —— 查不到就如实说查不到，不影响主报错
+        grants = ""
+    parts = [f"gp-packer 拒绝{action}（HTTP {exc.status}）"]
+    parts.append(f"对方返回：{detail[:120]}" if detail else "对方没给 detail")
+    parts.append(f"当前 token 授权：{grants}" if grants else "当前 token 授权：查不到（/api/v1/me 不可用）")
+    return "；".join(parts)
 
 
 def _age_seconds(row: ReviewBuild) -> float:

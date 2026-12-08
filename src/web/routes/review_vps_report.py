@@ -14,6 +14,7 @@
 from __future__ import annotations
 
 import json
+import logging
 from urllib.parse import parse_qs
 
 from fastapi import APIRouter, HTTPException, Request
@@ -22,6 +23,7 @@ from src.models.review import ReviewAudit
 from src.review.vps_report import KIND_CANARY, KIND_REPORT, TokenError, verify_token
 
 router = APIRouter(prefix="/api/review")
+log = logging.getLogger(__name__)
 
 _UNAUTHORIZED = "invalid vps report token"
 _MAX_BODY_BYTES = 4096
@@ -90,16 +92,41 @@ def _audit(request: Request, task_id: str, action: str) -> None:
 
 @router.post("/vps-canary/{task_id}")
 async def post_vps_canary(task_id: str, request: Request):
-    """输入通道自检：收到就说明敲进去的命令原样到了 VPS。"""
-    _authorize(request, task_id, KIND_CANARY)
+    """输入通道自检：收到就说明敲进去的命令原样到了 VPS。
+
+    **收到与被拒都要记一笔**（只记编号，不记令牌）：worker 靠它把
+    「命令根本没到 VPS」和「到了但令牌/任务对不上」分开报。
+    """
+    try:
+        _authorize(request, task_id, KIND_CANARY)
+    except HTTPException:
+        _note_arrival(request, task_id, KIND_CANARY, accepted=False)
+        log.info("review-vps: 收到 canary 回调但被拒（task=%s）", task_id)
+        raise
+    _note_arrival(request, task_id, KIND_CANARY, accepted=True)
+    log.info("review-vps: 收到 canary 回执（task=%s）", task_id)
     _registry(request).deliver(task_id, KIND_CANARY, {"ok": True})
     return {"ok": True}
+
+
+def _note_arrival(request: Request, task_id: str, kind: str, *, accepted: bool) -> None:
+    """到达计数只给诊断用；注册处没接（503）就跳过。"""
+    registry = getattr(request.app.state, "vps_report_registry", None)
+    if registry is not None:
+        registry.note_arrival(task_id, kind, accepted=accepted)
 
 
 @router.post("/vps-report/{task_id}")
 async def post_vps_report(task_id: str, request: Request):
     """下载结果回传：``size`` + ``sha256``，或 ``error``。"""
-    _authorize(request, task_id, KIND_REPORT)
+    try:
+        _authorize(request, task_id, KIND_REPORT)
+    except HTTPException:
+        _note_arrival(request, task_id, KIND_REPORT, accepted=False)
+        log.info("review-vps: 收到 report 回调但被拒（task=%s）", task_id)
+        raise
+    _note_arrival(request, task_id, KIND_REPORT, accepted=True)
+    log.info("review-vps: 收到 report 回执（task=%s）", task_id)
     fields = await _read_fields(request)
 
     error = (fields.get("error") or "").strip()

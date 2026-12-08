@@ -35,6 +35,8 @@ DEFAULT_TTL_SECONDS = 1800
 CLOCK_SKEW_SECONDS = 120
 # 已消费令牌的上限：防内存无限增长。超出后按先进先出淘汰。
 MAX_CONSUMED_TOKENS = 512
+# 到达计数（诊断用）的上限：同样先进先出淘汰，别让内存无限增长。
+MAX_TRACKED_ARRIVALS = 256
 
 
 class TokenError(Exception):
@@ -96,6 +98,36 @@ class ReportRegistry:
         self._payloads: dict[tuple[str, str], dict[str, Any]] = {}
         self._consumed: list[str] = []
         self._consumed_set: set[str] = set()
+        self._arrivals: dict[tuple[str, str], dict[str, int]] = {}
+        self._arrivals_order: list[tuple[str, str]] = []
+
+    # ---------- 到达计数（只用于诊断，不参与鉴权） ----------
+
+    def reset_arrivals(self, task_id: str, kind: str) -> None:
+        """一轮自检开始前清零。"""
+        self._arrivals.pop((task_id, kind), None)
+
+    def note_arrival(self, task_id: str, kind: str, *, accepted: bool) -> None:
+        """记一次回调到达——**不管令牌过没过**。
+
+        有了它，worker 才能把「服务端一次都没收到（命令没敲进去 / curl 没发出去）」和
+        「服务端收到了但被拒（令牌或任务对不上）」分开报，而不是笼统一句「回执没到」。
+        """
+        key = (task_id, kind)
+        stats = self._arrivals.get(key)
+        if stats is None:
+            if len(self._arrivals_order) >= MAX_TRACKED_ARRIVALS:
+                self._arrivals.pop(self._arrivals_order.pop(0), None)
+            stats = {"total": 0, "accepted": 0, "rejected": 0}
+            self._arrivals[key] = stats
+            self._arrivals_order.append(key)
+        stats["total"] += 1
+        stats["accepted" if accepted else "rejected"] += 1
+
+    def arrivals(self, task_id: str, kind: str) -> dict[str, int]:
+        """这一轮到目前为止服务端收到过几次（total / accepted / rejected）。"""
+        return dict(self._arrivals.get(
+            (task_id, kind), {"total": 0, "accepted": 0, "rejected": 0}))
 
     # ---------- 令牌单次使用 ----------
 
@@ -154,3 +186,5 @@ class ReportRegistry:
         self._payloads.clear()
         self._consumed.clear()
         self._consumed_set.clear()
+        self._arrivals.clear()
+        self._arrivals_order.clear()

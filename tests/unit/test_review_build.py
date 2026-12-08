@@ -45,6 +45,14 @@ class FakePacker:
         self._link = link if link is not None else LINK
         self.create_calls: list[dict] = []
         self.get_build_calls: list[int] = []
+        self.me_calls = 0
+        self.me: dict | Exception = {"id": 1, "name": "t", "grants": ["files:*"]}
+
+    async def get_me(self):
+        self.me_calls += 1
+        if isinstance(self.me, Exception):
+            raise self.me
+        return self.me
 
     async def create_build(self, appid, *, build_type="aab", callback_url=None):
         self.create_calls.append({"appid": appid, "build_type": build_type,
@@ -135,7 +143,28 @@ async def test_ensure_build_maps_403_to_actionable_error(store):
     coord = _coordinator(store, packer)
     with pytest.raises(BuildError) as exc:
         await coord.ensure_build(task_id="task-1", appid="PRJ-1")
-    assert "builds" in str(exc.value)
+    message = str(exc.value)
+    assert "HTTP 403" in message
+    assert "授权" in message          # 仍然点明是授权/鉴权类问题
+    assert "对方没给 detail" in message
+    # 这份假 token 只有 files:*，报错里要如实写出来（而不是笼统说「可能没有 builds 授权」）。
+    assert "files:*" in message
+
+
+@pytest.mark.asyncio
+async def test_ensure_build_403_reports_server_detail_and_token_grants(store):
+    """403 时把对方原话和当前 token 的授权一起写出来（只读 /api/v1/me，不发构建）。"""
+    packer = FakePacker(create=GpPackerAuthError(
+        "forbidden", status=403, detail="builds not allowed for this appid"))
+    packer.me = {"id": 6, "name": "gploveme", "grants": ["keys:*", "files:*", "builds:*"]}
+    coord = _coordinator(store, packer)
+    with pytest.raises(BuildError) as exc:
+        await coord.ensure_build(task_id="task-1", appid="PRJ-1")
+    message = str(exc.value)
+    assert "builds not allowed for this appid" in message
+    assert "builds:*" in message
+    assert packer.me_calls == 1
+    assert len(packer.create_calls) == 1   # 只发了一次 POST，没重试
 
 
 @pytest.mark.asyncio

@@ -399,12 +399,22 @@ class ReviewWorker:
             for field in sheet.fields
             if field.recognized_as == "vps_info" and str(field.value or "").strip()
         ]
+        # 走到这里说明没法用机器表：要么 vps_id 是机器表上线前的旧编号，要么机器已停用/删除。
+        # 两种都只能退回读表格那一格——而那格现在可能已经被清空/改写，重试必然失败。
+        if machine is not None:
+            legacy = f"机器 {task.vps_id} 已停用或已删除，不能用；"
+        else:
+            legacy = (
+                f"这个任务的 vps_id「{task.vps_id}」是机器表上线前的旧编号，机器表里没有它，"
+                "只能退回读表格里的 VPS 那一格；"
+            )
+        advice = "请在项目详情页重新建任务（会走机器表里绑定的机器）"
         if len(fields) != 1:
-            raise WorkerError("项目必须恰好有一个配置好的 VPS")
+            raise WorkerError(f"{legacy}表格里那一格现在是空的或不唯一。{advice}")
         try:
             return parse_vps_info(fields[0].value)
         except VpsInfoError as exc:
-            raise WorkerError(f"vps_info 不可用：{exc}") from exc
+            raise WorkerError(f"{legacy}表格里那一格已不可用（{exc}）。{advice}") from exc
 
     # ---------- 下载 + 校验 ----------
 

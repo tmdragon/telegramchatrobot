@@ -58,13 +58,19 @@ class VpsOps:
     # ---------- 输入通道自检 ----------
 
     async def ensure_clean_input(self, desktop, task_id: str) -> None:
-        """敲一条只带令牌的 curl，确认命令原样到了 VPS；不通就切一次输入法再试。"""
+        """敲一条只带令牌的 curl，确认命令原样到了 VPS；不通就切一次输入法再试。
+
+        失败时把「服务端到底收没收到请求」写进报错里（:meth:`ReportRegistry.arrivals`）：
+        一次都没收到 = 命令没敲进控制台或 VPS 上的 curl 没发出去/网络不通；
+        收到了但全被拒 = 令牌或任务对不上。原来只有一句「回执一直没到」，没法定位。
+        """
         # 先把 PowerShell 控制台开出来并拿到焦点，否则敲的字符根本没人接：
         # 命令没进控制台，回执自然永远不来（2026-12-08 线上首次实跑就栽在这）。
         try:
             await focus_console(desktop)
         except ConsoleError as exc:
             raise VpsError(str(exc)) from exc
+        self._registry.reset_arrivals(task_id, KIND_CANARY)
         for attempt in range(3):
             try:
                 token = mint_token(self._secret, task_id, KIND_CANARY)
@@ -78,11 +84,31 @@ class VpsOps:
             if got is not None:
                 log.info("review-worker: 输入通道自检通过（第 %d 次）", attempt + 1)
                 return
+            stats = self._registry.arrivals(task_id, KIND_CANARY)
+            log.warning(
+                "review-worker: canary 第 %d 次没等到回执（服务端收到 %d 次，其中被拒 %d 次）",
+                attempt + 1, stats["total"], stats["rejected"],
+            )
             if attempt < 2:
                 # Ctrl+Space 是双向开关：三次尝试覆盖「开」和「关」两种状态。
                 await desktop.press("Control+Space")
                 await asyncio.sleep(1.5)
-        raise VpsError("输入通道自检失败：canary 回执一直没到")
+        raise VpsError(self._canary_failure(task_id))
+
+    def _canary_failure(self, task_id: str) -> str:
+        """把「没收到 / 收到但被拒 / 收到过但没等到」三种情况分开写。"""
+        stats = self._registry.arrivals(task_id, KIND_CANARY)
+        if stats["total"] == 0:
+            return (
+                "输入通道自检失败：服务端一次都没收到 canary 请求——"
+                "命令没敲进控制台，或 VPS 上的 curl 没发出去 / 网络不通"
+            )
+        if stats["accepted"] == 0:
+            return (
+                f"输入通道自检失败：服务端收到 {stats['total']} 次 canary 请求但全部被拒"
+                "（令牌无效、已用过，或任务不存在）"
+            )
+        return "输入通道自检失败：服务端收到过 canary 请求，但回执没等到（疑似令牌已被消费或超时）"
 
     # ---------- 下载 + 回传 ----------
 

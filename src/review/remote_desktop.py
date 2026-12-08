@@ -1,9 +1,15 @@
-"""Playwright 驱动 kuniaovps 网页远程桌面。
+"""Playwright 驱动网页远程桌面（库鸟云 / 战斧云两种面板形态）。
 
-实测（2026-12-08，Windows headless Chromium）得到的配方与坑，**每一条都是踩出来的**：
+实测（2026-12-08 Windows headless、2026-12-09 Ubuntu headless）得到的配方与坑，
+**每一条都是踩出来的**：
 
-- 输完访问密码后落到的是**控制面板页**，点「进入远程」会**新开第二个标签页**，画布在那儿；
-  守在控制面板页等画布会 60 秒超时。
+- 两种面板形态（2026-12-09 实测）：
+  - **库鸟云**（home.kuniaovps.com）：输完访问密码落到**控制面板页**，点「进入远程」会
+    **新开第二个标签页**，画布在那儿；守在控制面板页等画布会 60 秒超时。
+  - **战斧云**（mmsv5.zhanfubrowser.com）：输完密码点「确 定」后页面**自己唤醒设备**
+    （文案「正在启动设备…20s左右完成唤醒」），随后**同一个标签页**变成
+    ``iframe#sessionIframe``，桌面在 iframe 里——**没有「进入远程」按钮、也没有 canvas**。
+    早期版本只认库鸟云那套，会直接报「控制面板上没有「进入远程」按钮」。
 - 画布是 **2D 上下文**（不是 WebGL），headless 直接跑，不需要 Xvfb / GPU 参数。
 - 桌面可能被黑边缩放进画布，**坐标必须每次从截图重新量**，不能写死。
 - PowerShell 控制台是深蓝底（``#012456``）：按像素判断它在不在。
@@ -16,7 +22,9 @@
 """
 from __future__ import annotations
 
+import asyncio
 import io
+import time
 from dataclasses import dataclass
 
 VIEWPORT = {"width": 1600, "height": 1024}
@@ -34,11 +42,23 @@ PS_ICON_REL = (0.0775, 0.9795)
 # 开着（0.0511）则有 2.5 倍余量，Windows 上实测的 0.14–0.76 也不受影响。
 CONSOLE_NAVY_RATIO = 0.02
 
-_PASSWORD_WAIT_MS = 5000
 _POPUP_TIMEOUT_MS = 30000
 _CANVAS_TIMEOUT_MS = 60000
 _READY_ROUNDS = 12
 _READY_ROUND_WAIT_MS = 5000
+
+# 整个 open() 的总超时：卡住会占住 worker 的串行锁，必须有上限。
+OPEN_TIMEOUT_SECONDS = 180.0
+# 提交密码后给「进入远程」按钮一点出现时间（库鸟云要先落到控制面板页）。
+ENTER_TIMEOUT_MS = 8000
+_ENTER_POLL_MS = 500
+# 战斧云：提交密码后页面自己唤醒设备（页面文案写「20s左右完成唤醒」），这段时间里
+# 既没有「进入远程」按钮也没有桌面，得一直等。
+WAKE_TIMEOUT_MS = 90000
+_WAKE_POLL_MS = 2000
+_WAKE_KEYWORDS = ("正在启动设备", "唤醒中", "正在连接")
+# 面板明确说「不行」的字样：看到就立刻报错，别再白等。
+_ERROR_KEYWORDS = ("密码错误", "密码不正确", "链接已失效", "链接失效", "已过期", "无权访问")
 
 
 class RemoteDesktopError(Exception):
@@ -135,14 +155,31 @@ class RemoteDesktop:
     # ---------- 打开远程桌面 ----------
 
     async def open(self) -> None:
-        """分享页 → 填访问密码 → 点「进入远程」→ 抓**第二个标签页** → 等画布就绪。"""
+        """分享页 → 填访问密码 → 进桌面。
+
+        两种面板形态都支持（2026-12-09 实测）：
+
+        - **库鸟云**：密码 → 控制面板 → 点「进入远程」→ **新标签页**里出现 canvas；
+        - **战斧云**：密码 → 页面自己唤醒设备（约 20s）→ **同一个标签页**里出现
+          ``iframe#sessionIframe``，桌面在 iframe 里，没有「进入远程」按钮也没有 canvas。
+
+        整个过程有总超时（:data:`OPEN_TIMEOUT_SECONDS`），卡住不会一直占着 worker 的串行锁。
+        """
+        try:
+            await asyncio.wait_for(self._open(), timeout=OPEN_TIMEOUT_SECONDS)
+        except asyncio.TimeoutError:
+            raise RemoteDesktopError(
+                f"打开远程桌面超时（{int(OPEN_TIMEOUT_SECONDS)} 秒内没进到桌面）"
+            ) from None
+
+    async def _open(self) -> None:
         page = self.page
         await page.goto(self._share_url, wait_until="domcontentloaded")
         await page.wait_for_timeout(3000)
 
         password_box = page.locator("input[type=password]")
         if await password_box.count() == 0:
-            raise RemoteDesktopError("分享页上没有密码输入框")
+            raise RemoteDesktopError("分享页上没有密码输入框（链接可能已失效，或面板改版了）")
         await password_box.first.fill(self._password)
         await page.wait_for_timeout(500)
 
@@ -150,14 +187,28 @@ class RemoteDesktop:
         if await confirm.count() == 0:
             confirm = page.locator("button").filter(has_text="确")
         if await confirm.count() == 0:
-            raise RemoteDesktopError("分享页上没有确认按钮")
+            raise RemoteDesktopError("分享页上没有确认按钮（面板改版了？）")
         await confirm.first.click()
-        await page.wait_for_timeout(_PASSWORD_WAIT_MS)
 
-        enter = page.get_by_role("button", name="进入远程")
-        if await enter.count() == 0:
-            raise RemoteDesktopError("控制面板上没有「进入远程」按钮")
+        enter = await self._wait_enter_button()
+        if enter is not None:
+            await self._open_via_popup(enter)
+        else:
+            await self._open_in_place()
+        await self._wait_ready()
 
+    async def _wait_enter_button(self):
+        """等「进入远程」出现（库鸟云要先落到控制面板页）；一直不出现就返回 None。"""
+        deadline = time.monotonic() + ENTER_TIMEOUT_MS / 1000
+        while time.monotonic() < deadline:
+            enter = self.page.get_by_role("button", name="进入远程")
+            if await enter.count() > 0:
+                return enter
+            await self.page.wait_for_timeout(_ENTER_POLL_MS)
+        return None
+
+    async def _open_via_popup(self, enter) -> None:
+        """库鸟云：点「进入远程」→ 新标签页 → 等 canvas。"""
         try:
             async with self._context.expect_page(timeout=_POPUP_TIMEOUT_MS) as popup_info:
                 await enter.first.click()
@@ -175,11 +226,49 @@ class RemoteDesktop:
         except Exception as exc:  # noqa: BLE001
             raise RemoteDesktopError("远程桌面画布没出现") from exc
 
+    async def _open_in_place(self) -> None:
+        """战斧云：没有「进入远程」按钮，页面自己唤醒设备，桌面出现在同一个标签页里。
+
+        等待期间如果「进入远程」按钮冒出来了（面板加载慢的库鸟云），照样走弹窗那条路。
+        """
+        page = self.page
+        deadline = time.monotonic() + WAKE_TIMEOUT_MS / 1000
+        while time.monotonic() < deadline:
+            if await page.locator("canvas").count() > 0:
+                return
+            if await page.locator("iframe").count() > 0:
+                return
+            enter = page.get_by_role("button", name="进入远程")
+            if await enter.count() > 0:
+                await self._open_via_popup(enter)
+                return
+            text = await self._page_text()
+            hit = next((word for word in _ERROR_KEYWORDS if word in text), None)
+            if hit is not None:
+                raise RemoteDesktopError(f"面板拒绝了这次访问（页面提示「{hit}」）：链接失效或密码不对")
+            await page.wait_for_timeout(_WAKE_POLL_MS)
+        raise RemoteDesktopError(
+            "提交密码后没等到远程桌面：页面上既没有「进入远程」按钮，也没出现桌面画面"
+        )
+
+    async def _page_text(self) -> str:
+        """页面 + 所有 iframe 的可见文本（唤醒提示可能出现在 iframe 里）。"""
+        parts: list[str] = []
+        for frame in self.page.frames:
+            try:
+                parts.append(await frame.evaluate(
+                    "() => document.body ? document.body.innerText : ''"))
+            except Exception:  # noqa: BLE001 —— 帧拆了/还没加载完，跳过
+                continue
+        return " ".join(parts)
+
+    async def _wait_ready(self) -> None:
+        """等唤醒/连接提示消失（最多 :data:`_READY_ROUNDS` 轮）。"""
         for _ in range(_READY_ROUNDS):
-            await remote.wait_for_timeout(_READY_ROUND_WAIT_MS)
-            text = await remote.evaluate("() => document.body.innerText")
-            if "唤醒中" not in text and "正在连接" not in text:
-                break
+            await self.page.wait_for_timeout(_READY_ROUND_WAIT_MS)
+            text = await self._page_text()
+            if not any(word in text for word in _WAKE_KEYWORDS):
+                return
 
     # ---------- 控制台 ----------
 
