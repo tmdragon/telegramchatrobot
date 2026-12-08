@@ -19,7 +19,7 @@ from src.review.worker import ReviewWorker, STEP_KEYS
 from src.store.db import Store
 from src.store.review_build import ReviewBuildStore
 from src.web.cache import ProjectCache
-from src.web.review_workflow import ReviewWorkflow
+from src.web.review_workflow import ReviewWorkflow, ReviewWorkflowError
 
 VPS_CELL = (
     "https://host.invalid/i/remote/35?type=share&key=SECRETKEY&ipAddress=1.2.3.4\n"
@@ -274,18 +274,45 @@ async def test_run_once_ignores_tasks_that_already_have_steps(env):
 
 
 @pytest.mark.asyncio
-async def test_duplicate_tasks_for_same_project_run_once(env):
-    """重复点「创建任务」留下的重复任务，不能把同一台 VPS 跑好几遍。"""
+async def test_duplicate_creation_reuses_the_queued_task(env):
+    """重复点「创建任务」不会堆任务：同项目已有排队任务时直接复用。"""
     store, cache, workflow, registry, build_store = env
     first = workflow.start_task("PRJ-1", "web")
     second = workflow.start_task("PRJ-1", "web")
-    worker = _worker(env)
-    _worker.task_id = first.task_id
 
+    assert second.task_id == first.task_id
+    assert len(store.list_review_tasks("PRJ-1")) == 1
+
+
+@pytest.mark.asyncio
+async def test_second_task_is_refused_while_one_is_in_flight(env):
+    store, cache, workflow, registry, build_store = env
+    first = workflow.start_task("PRJ-1", "web")
+    workflow.plan_steps(first.task_id, ["resolve_inputs"], "worker")
+    workflow.transition_task(first.task_id, "running", "worker")
+
+    with pytest.raises(ReviewWorkflowError) as exc:
+        workflow.start_task("PRJ-1", "web")
+    assert exc.value.status_code == 409
+    assert "in progress" in exc.value.detail
+
+
+@pytest.mark.asyncio
+async def test_finished_or_failed_task_does_not_block_a_new_one(env):
+    """跑过一次（停在人工上传 / failed）之后，同项目还能再建任务并被自动领取。"""
+    store, cache, workflow, registry, build_store = env
+    old = workflow.start_task("PRJ-1", "web")
+    workflow.plan_steps(old.task_id, ["resolve_inputs"], "worker")
+    workflow.transition_task(old.task_id, "running", "worker")
+    workflow.transition_task(old.task_id, "failed", "worker", error="boom")
+
+    fresh = workflow.start_task("PRJ-1", "web")
+    assert fresh.task_id != old.task_id
+
+    worker = _worker(env)
+    _worker.task_id = fresh.task_id
     assert await worker.run_once() is True
-    # 第一个任务开过工了，第二个不该再被领取。
-    assert await worker.run_once() is False
-    assert workflow.list_steps(second.task_id) == []
+    assert _steps(workflow, fresh.task_id)["verify_sha256"].status == "succeeded"
 
 
 @pytest.mark.asyncio

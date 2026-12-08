@@ -71,16 +71,41 @@
 
 | 候选 | 为什么没选 / 为什么选 |
 |---|---|
-| `POST /api/review/tasks` → `ReviewWorkflow.start_task()`（`src/web/review_workflow.py:55`） | 任务建好后状态是 `waiting_human`「等待人工」，页面文案明确写着「已经登记、等人来启动」——**登记 ≠ 开始** |
+| `POST /api/review/tasks` → `ReviewWorkflow.start_task()`（`src/web/review_workflow.py:55`） | 任务建好后状态是 `waiting_human`「等待人工」——**登记 ≠ 开始**（2026-12-08 起创建后由 worker 自动领取，但排队期间还没开始跑） |
 | bot `/review_prepare`（`src/bot/commands.py:329`） | 同上，只是另一个入口 |
 | **worker 领取任务**（`ReviewWorker.run_once()` → `_pick_task()`，`src/review/worker.py`） | **选它**：这是自动化真正开始跑提审流程的时刻，且是 web / telegram 两种来源的唯一汇合点；串行、每个任务只触发一次（领过的任务有步骤，不会被再领） |
 
 钩子放在 `plan_steps` **之前**：万一进程在写状态之后崩了，任务还没有步骤，下一轮会被重新
 领取，状态也就补上了（已是对应状态时跳过，不会重复写）。
 
+## 6.1 创建后自动领取（2026-12-08 追加）
+
+页面「启动提审准备任务」原来写着「把项目编号或任务 ID 发给 Agent，Agent 认领后执行」。
+按用户要求改成**不需要 AI 介入**：点「创建任务」后由后台 worker 自动领取执行。
+
+原来的领取规则是「`waiting_human` 且零步骤，且**同项目没有别的任务已经开过工**」——
+后半个条件会把一个项目**永久**挡住：只要该项目有任何一条带步骤的任务（哪怕早已跑完、
+停在人工上传，或者失败了），之后在这个页面为同一项目创建的任务永远不会被领取。
+改成：
+
+- `REVIEW_TASK_IN_FLIGHT_STATUSES = {preparing, running, awaiting_build, awaiting_approval}`
+  —— 只有「正在跑」的任务才挡路；历史任务（`waiting_human` 带步骤 / `failed` / `cancelled`）不挡。
+- 创建侧幂等：同项目已有「排队中」（零步骤 + `waiting_human`）的任务时，`start_task` 直接
+  复用它，不再堆一串重复任务（页面重复点「创建任务」也只会有一条）。
+- 创建侧拒绝并发：同项目已有任务在跑时，`start_task` 回 `409 project already has a review task in progress`
+  —— 不把同一台 VPS 排两遍。
+
+页面文案同步改成「后台自动领取并按步骤执行，不需要把项目编号或任务 ID 发给任何人」，
+并如实写明仍然要人做的只有 Play Console 上传与提交审核；远程桌面的分享链接与访问密码由
+后台从项目表「VPS虚拟机信息」列读取（`src/web/vps_info.py:parse_vps_info`），**不需要人工输入**。
+
 ## 7. 测试
 
 - `tests/unit/test_status_writer.py`：写入 / 跳过 / 各种失败不抛 / 优先 master 表 / 下拉取值与枚举对齐。
 - `tests/integration/test_notify_status_write.py`：通知成功写一次（多群也一次）、写失败仍 200
   且告警、告警失败仍 200、匹配不到 / AD 冲突 / 发送失败 / 去重 / 无群都不改状态。
-- `tests/unit/test_review_worker.py`：开始提审只触发一次、写失败不连累任务、没任务不触发。
+- `tests/unit/test_review_worker.py`：开始提审只触发一次、写失败不连累任务、没任务不触发；
+  创建幂等、在跑时拒绝、历史任务不挡路。
+- `tests/integration/test_review_page_task_autoclaim.py`：从页面表单创建的任务被 worker 自动领取
+  并推进到 `upload_to_play_console = blocked_human`（stub，不连真实 VPS、不发真实消息）。
+- `tests/integration/test_review_workflow_page.py`：页面文案不再出现「发给 Agent」。

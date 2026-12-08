@@ -6,6 +6,7 @@ import uuid
 from datetime import datetime, timezone
 
 from src.models.review import (
+    REVIEW_TASK_IN_FLIGHT_STATUSES,
     REVIEW_TASK_TERMINAL_STATUSES,
     ReviewApproval,
     ReviewAudit,
@@ -72,6 +73,22 @@ class ReviewWorkflow:
             raise ReviewWorkflowError(
                 409, "VPS share link has expired; update vps_info in the project sheet"
             )
+        # 已有任务在跑就不要再排一条：同一台 VPS 跑两遍没有意义。
+        # 已经有「排队中」（零步骤 + waiting_human）的任务则直接复用它 —— 重复点
+        # 「创建任务」不该堆出一串任务。
+        existing = self.store.list_review_tasks(project_id)
+        for other in existing:
+            if other.status in REVIEW_TASK_IN_FLIGHT_STATUSES:
+                raise ReviewWorkflowError(409, "project already has a review task in progress")
+        pending = [
+            other
+            for other in existing
+            if other.status == "waiting_human"
+            and not self.store.list_review_steps(other.task_id)
+        ]
+        if pending:
+            pending.sort(key=lambda task: task.created_at)
+            return pending[0]
         # vps_id 只依赖项目、列名和列号：行号会随表内插行变化，用它会让历史任务的引用失效。
         identity = f"{project_id}:{field.name}:{field.column_index}"
         vps_id = "vps-" + hashlib.sha256(identity.encode("utf-8")).hexdigest()[:24]

@@ -85,7 +85,7 @@ def test_review_page_loads_picker_module():
     assert 'review: () => import("./review-project-picker.js")' in text
 
 
-def test_review_page_explains_what_waiting_human_asks_of_the_human(tmp_path):
+def test_review_page_explains_the_task_runs_itself_and_what_stays_manual(tmp_path):
     store = Store(tmp_path / "review.db")
     store.init_schema()
     cfg = MagicMock()
@@ -95,10 +95,16 @@ def test_review_page_explains_what_waiting_human_asks_of_the_human(tmp_path):
     response = TestClient(app, headers={"X-Review-API-Key": "test-key"}).get("/review")
 
     assert response.status_code == 200
-    # 建完任务只看到一句 waiting_human 等于什么都没说：页面要写清「等待人工」要人做什么。
-    assert "等待人工" in response.text
-    assert "发给 Agent" in response.text
+    # 不再需要 AI 介入：页面不能说「发给 Agent」。
+    assert "Agent" not in response.text
+    assert "自动领取" in response.text
+    assert "不需要把项目编号或任务 ID 发给任何人" in response.text
+    # 仍然要人做的只剩 Play Console 上传与提交审核。
     assert "Play Console" in response.text
+    assert "上传 AAB" in response.text
+    # 访问密码是从项目表读的，不是每次手动输入。
+    assert "VPS虚拟机信息" in response.text
+    assert "不用手动输入" in response.text
 
 
 def test_review_page_reloads_after_creating_a_task_so_it_shows_up(tmp_path):
@@ -114,4 +120,5 @@ def test_review_page_reloads_after_creating_a_task_so_it_shows_up(tmp_path):
     # 「最近任务」「任务明细」是服务端渲染的，不重载就看不到刚建的任务；提示要跨重载留下来。
     assert "location.reload()" in response.text
     assert "sessionStorage" in response.text
-    assert "下一步" in response.text
+    # 建完任务的提示同样不能叫人去找 Agent。
+    assert "后台会自动领取并按步骤执行" in response.text

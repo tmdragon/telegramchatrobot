@@ -34,6 +34,17 @@ REVIEW_TASK_TRANSITIONS: dict[str, frozenset[str]] = {
 
 REVIEW_TASK_TERMINAL_STATUSES = frozenset({"completed", "cancelled"})
 
+# 「还在跑」的任务状态：worker 正在处理、或在等外部结果/人工审批。
+# 同一个项目只要有这样一个任务，就不该再领一条新的（会把同一台 VPS 跑两遍）；
+# 反过来，已经停在 waiting_human 等人工上传、或者 failed / cancelled 的历史任务
+# **不算**在跑 —— 否则一个项目跑过一次之后就再也建不了新任务。
+REVIEW_TASK_IN_FLIGHT_STATUSES = frozenset({
+    "preparing",
+    "running",
+    "awaiting_build",
+    "awaiting_approval",
+})
+
 REVIEW_STEP_STATUSES = frozenset({
     "pending",
     "ready",

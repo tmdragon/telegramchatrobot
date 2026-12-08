@@ -5,8 +5,10 @@
 - 自动化到 ``verify_sha256`` 为止。Play Console 上传**保持人工**：步骤置 ``blocked_human``，
   任务回 ``waiting_human``。全程不碰 Google 账号、密码、MFA、cookie。
 - **串行**：一次只跑一个任务（APScheduler ``max_instances=1`` + 进程内锁双保险）。
-- 领取条件：任务 ``waiting_human`` 且**还没有任何步骤**，并且同项目没有别的任务已经开过工。
-  后一条是为了防「重复点创建任务」留下的重复任务把同一台 VPS 跑好几遍。
+- 领取条件：任务 ``waiting_human`` 且**还没有任何步骤**，并且同项目**没有任务正在跑**。
+  后一条是为了防「重复点创建任务」把同一台 VPS 并发跑好几遍；已经跑完（停在
+  ``waiting_human`` 等人工上传）或失败的历史任务不挡路，否则一个项目跑过一次就再也
+  建不了新任务。创建侧同时做了幂等（同项目已有排队任务就复用，不再堆一串）。
 - 失败不重试：任务落到 ``failed``，要重来得人工新建任务——避免自动化在坏状态下反复折腾 VPS。
 - 拿不到 AAB 下载链接时（gp-packer 404）不判失败：发起一次构建、等结果、拿到链接再继续
   （见 :mod:`src.review.build_flow`）。构建记录按任务存，**不会重复发起**。
@@ -21,7 +23,7 @@ import re
 from typing import Any, Callable
 
 from src.gp_packer_errors import GpPackerNotFound
-from src.models.review import ReviewStep, ReviewTask
+from src.models.review import REVIEW_TASK_IN_FLIGHT_STATUSES, ReviewStep, ReviewTask
 from src.review.build import BuildCoordinator
 from src.review.build_flow import BuildFlow
 from src.review.steps import BUILD_STEP_KEY, STEP_KEYS, UPLOAD_STEP_KEY
@@ -98,17 +100,26 @@ class ReviewWorker:
     # ---------- 领取 ----------
 
     def _pick_task(self) -> ReviewTask | None:
+        """挑一条排队中的任务：``waiting_human`` 且零步骤，且同项目没有任务正在跑。
+
+        「正在跑」按 :data:`REVIEW_TASK_IN_FLIGHT_STATUSES` 判（running / awaiting_build /
+        awaiting_approval / preparing）。历史任务（已停在 waiting_human 等人工上传、
+        或 failed / cancelled）**不挡路** —— 否则一个项目跑过一次之后就再也建不了新任务。
+        防重复靠两头：创建时幂等（同项目已有排队任务就复用）+ 这里不让同项目并发跑。
+        """
         store = self._workflow.store
         tasks = store.list_review_tasks()
-        started_projects: set[str] = set()
-        fresh: list[ReviewTask] = []
-        for task in tasks:
-            has_steps = bool(store.list_review_steps(task.task_id))
-            if has_steps:
-                started_projects.add(task.project_id)
-            elif task.status == "waiting_human":
-                fresh.append(task)
-        candidates = [t for t in fresh if t.project_id not in started_projects]
+        in_flight = {
+            task.project_id
+            for task in tasks
+            if task.status in REVIEW_TASK_IN_FLIGHT_STATUSES
+        }
+        fresh = [
+            task
+            for task in tasks
+            if task.status == "waiting_human" and not store.list_review_steps(task.task_id)
+        ]
+        candidates = [t for t in fresh if t.project_id not in in_flight]
         if not candidates:
             return None
         candidates.sort(key=lambda t: t.created_at)
