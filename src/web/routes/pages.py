@@ -195,6 +195,11 @@ async def project_detail(request: Request, project_id: str):
             bound_machines.append({
                 "machine_id": m["machine_id"],
                 "label": _label(m),
+                "provider_label": PROVIDER_LABELS.get(m["provider"], m["provider"]),
+                "external_no": m["external_no"] or "",
+                # 链接按约定直接显示（默认口径）；密码只给「有没有」，明文要点显示才取。
+                "share_url": m["share_url"],
+                "has_password": bool(m["password"]),
                 "expires_at": m.get("expires_at"),
                 "expiry": expiry_state(m.get("expires_at")),
             })

@@ -1631,3 +1631,20 @@ a.chip:hover {
 .vps-share-fields input { width: 100%; padding: 3px 6px; font: inherit; font-size: 12px; border: 1px solid var(--c-border); border-radius: var(--r-sm); }
 .vps-share-hint { margin-top: 4px; font-size: 12px; color: var(--c-text-muted); }
 .vps-share-hint:empty { display: none; }
+/* 项目详情页：VPS 机器快捷入口（打开 VPS / 打码密码 / 机器标识 / 有效期提示） */
+.vps-bind__machines { margin-top: var(--s-2); display: grid; gap: var(--s-2); }
+.vps-bind__machine { display: flex; align-items: center; gap: var(--s-2); flex-wrap: wrap; }
+.vps-bind__ident { font-size: 13px; font-weight: 600; }
+.vps-open-btn {
+  padding: 2px 10px; font-size: 13px; color: var(--c-surface); background: var(--c-primary);
+  border: 1px solid var(--c-primary); border-radius: var(--r-sm); text-decoration: none;
+}
+.vps-pw { display: inline-flex; align-items: center; gap: 4px; }
+.vps-pw__value { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 13px; }
+.vps-pw__reveal, .vps-pw__copy {
+  padding: 1px 8px; font-size: 12px; background: var(--c-surface-2);
+  border: 1px solid var(--c-border); border-radius: var(--r-sm); cursor: pointer;
+}
+.vps-pw__copy[hidden], .vps-pw__reveal[hidden] { display: none !important; }
+.vps-bind__renew { font-size: 12px; color: var(--c-warning); }
+.vps-bind__unassigned { margin: var(--s-2) 0 0; font-size: 13px; color: var(--c-text-subtle); }

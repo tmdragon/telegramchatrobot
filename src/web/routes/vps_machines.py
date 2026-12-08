@@ -488,17 +488,21 @@ def delete_machine(request: Request, machine_id: str):
 
 
 @router.get("/machines/{machine_id}/password")
-def reveal_password(request: Request, machine_id: str):
+def reveal_password(request: Request, machine_id: str, project_id: str | None = None):
+    """显示机器的完整访问密码。**每次显示都写审计**（谁/会话、哪台机器、从哪个项目页看的）。
+
+    审计里只记编号，不记密码明文。``project_id`` 由项目详情页带上，方便追溯。
+    """
     actor, actor_id = _identity(request)
     store = _machines(request)
     machine = store.get(machine_id)
     if machine is None or machine["deleted"]:
         raise HTTPException(status_code=404, detail="machine not found")
-    # 看凭据要留痕：谁、什么时候、看了哪台。
     request.app.state.store.append_review_audit(
         ReviewAudit(
             str(uuid4()), f"vps:{machine_id}", actor, "vps_password_revealed",
             datetime.now(timezone.utc), actor_id=actor_id,
+            after=(project_id or "").strip() or None,
         )
     )
     return {"machine_id": machine_id, "password": machine["password"]}

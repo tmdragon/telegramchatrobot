@@ -37,6 +37,32 @@
       <a href="/vps">去 VPS 管理</a>
     </div>
     <div id="vps-bind-message" role="status" aria-live="polite"></div>
+    {% if bound_machines %}
+    <div class="vps-bind__machines">
+      {% for machine in bound_machines %}
+      <div class="vps-bind__machine" data-machine="{{ machine.machine_id }}">
+        <span class="vps-bind__ident">{{ machine.machine_id }} · {{ machine.provider_label }}{% if machine.external_no %} · {{ machine.external_no }}{% endif %}</span>
+        {% if machine.share_url %}
+        <a class="vps-open-btn" href="{{ machine.share_url }}" target="_blank" rel="noreferrer noopener">打开 VPS</a>
+        {% endif %}
+        {% if machine.has_password %}
+        <span class="vps-pw" data-pw="{{ machine.machine_id }}">
+          <span class="vps-pw__value" data-pw-value>••••••</span>
+          <button type="button" class="vps-pw__reveal" data-pw-reveal="{{ machine.machine_id }}">显示</button>
+          <button type="button" class="vps-pw__copy" data-pw-copy hidden>复制</button>
+        </span>
+        {% endif %}
+        <span class="expiry-badge expiry-badge--{{ machine.expiry.state }}"
+              title="{{ machine.expires_at or '机器表里没有记录有效期' }}">{{ machine.expiry.text }}</span>
+        {% if machine.expiry.state in ("expired", "soon") %}
+        <a class="vps-bind__renew" href="/vps">链接已过期/快过期，去「更新链接」更新</a>
+        {% endif %}
+      </div>
+      {% endfor %}
+    </div>
+    {% else %}
+    <p class="vps-bind__unassigned">未分配</p>
+    {% endif %}
   </section>
 
   {% for sheet in project.sheets %}
@@ -328,6 +354,54 @@
         save.disabled = false;
       }
     });
+  })();
+
+  // 访问密码：默认打码，点「显示」才去后端取（每次显示都写审计），取到后可「复制」。
+  (function () {
+    const select = document.getElementById('vps-bind-select');
+    const projectId = select ? select.dataset.projectId : '';
+    for (const reveal of document.querySelectorAll('[data-pw-reveal]')) {
+      reveal.addEventListener('click', async () => {
+        const machineId = reveal.dataset.pwReveal;
+        const box = reveal.closest('[data-pw]');
+        const valueNode = box.querySelector('[data-pw-value]');
+        const copyBtn = box.querySelector('[data-pw-copy]');
+        reveal.disabled = true;
+        try {
+          const response = await fetch(
+            '/api/vps/machines/' + encodeURIComponent(machineId) + '/password' +
+            '?project_id=' + encodeURIComponent(projectId || ''));
+          const data = await response.json();
+          if (!response.ok) throw new Error(data.detail || '读取失败');
+          valueNode.textContent = data.password;
+          copyBtn.hidden = false;
+          reveal.hidden = true;
+        } catch (e) {
+          reveal.disabled = false;
+          valueNode.textContent = String(e.message).indexOf('authentication') >= 0
+            ? '需要先登录：请到「提审工作台」登录后再显示。'
+            : e.message;
+        }
+      });
+    }
+    for (const copyBtn of document.querySelectorAll('[data-pw-copy]')) {
+      copyBtn.addEventListener('click', async () => {
+        const box = copyBtn.closest('[data-pw]');
+        const text = box.querySelector('[data-pw-value]').textContent;
+        try {
+          await navigator.clipboard.writeText(text);
+          copyBtn.textContent = '已复制';
+          setTimeout(() => { copyBtn.textContent = '复制'; }, 1500);
+        } catch (err) {
+          // 剪贴板不可用时退回选中，让用户自己 Ctrl+C。
+          const range = document.createRange();
+          range.selectNodeContents(box.querySelector('[data-pw-value]'));
+          const sel = window.getSelection();
+          sel.removeAllRanges();
+          sel.addRange(range);
+        }
+      });
+    }
   })();
 </script>
 {% endblock %}
