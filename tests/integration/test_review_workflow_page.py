@@ -95,6 +95,10 @@ def test_review_page_explains_the_task_runs_itself_and_what_stays_manual(tmp_pat
     response = TestClient(app, headers={"X-Review-API-Key": "test-key"}).get("/review")
 
     assert response.status_code == 200
+    # 页眉也要跟实际行为一致：创建后由 worker 自动领取，不是「交由人工处理」。
+    assert "交由人工处理" not in response.text
+    assert "由后台 worker 自动领取并按步骤执行" in response.text
+    assert "只有 Play Console 上传与提交审核需要人工" in response.text
     # 不再需要 AI 介入：页面不能说「发给 Agent」。
     assert "Agent" not in response.text
     assert "自动领取" in response.text
@@ -105,6 +109,9 @@ def test_review_page_explains_the_task_runs_itself_and_what_stays_manual(tmp_pat
     # 访问密码是从项目表读的，不是每次手动输入。
     assert "VPS虚拟机信息" in response.text
     assert "不用手动输入" in response.text
+    # 同项目有任务在跑时是排队，不是失败。
+    assert "排在它后面" in response.text
+    assert "已排队" in response.text
 
 
 def test_review_page_reloads_after_creating_a_task_so_it_shows_up(tmp_path):

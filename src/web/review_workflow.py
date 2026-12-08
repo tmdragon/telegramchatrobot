@@ -73,13 +73,11 @@ class ReviewWorkflow:
             raise ReviewWorkflowError(
                 409, "VPS share link has expired; update vps_info in the project sheet"
             )
-        # 已有任务在跑就不要再排一条：同一台 VPS 跑两遍没有意义。
         # 已经有「排队中」（零步骤 + waiting_human）的任务则直接复用它 —— 重复点
         # 「创建任务」不该堆出一串任务。
+        # 同项目已有任务在跑时**不拦**：新任务照样建出来排队，等前一条跑完由 worker
+        # 自动领取（worker 的领取规则是「同项目有任务正在跑才跳过」）。
         existing = self.store.list_review_tasks(project_id)
-        for other in existing:
-            if other.status in REVIEW_TASK_IN_FLIGHT_STATUSES:
-                raise ReviewWorkflowError(409, "project already has a review task in progress")
         pending = [
             other
             for other in existing
@@ -108,6 +106,17 @@ class ReviewWorkflow:
             return is_expired(parse_vps_info(value)) is True
         except VpsInfoError:
             return False
+
+    def has_in_flight_task(self, project_id: str, *, exclude_task_id: str | None = None) -> bool:
+        """该项目是否有任务正在跑（worker 在处理 / 在等构建结果或审批）。
+
+        用来告诉调用方「刚建的任务是排队等前一条」，而不是让人以为创建失败。
+        """
+        return any(
+            other.task_id != exclude_task_id
+            and other.status in REVIEW_TASK_IN_FLIGHT_STATUSES
+            for other in self.store.list_review_tasks(project_id)
+        )
 
     def get_task(self, task_id: str) -> ReviewTask | None:
         return self.store.get_review_task(task_id)

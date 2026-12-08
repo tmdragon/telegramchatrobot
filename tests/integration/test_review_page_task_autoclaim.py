@@ -164,21 +164,66 @@ async def test_second_click_reuses_the_queued_task(tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_new_task_is_refused_while_one_is_running(tmp_path):
+async def test_task_created_while_one_is_running_is_queued_then_claimed(tmp_path):
+    """在跑时创建 → 排队（不是 409）→ 前一条结束后被 worker 自动领取。"""
     app, store, cache = _app(tmp_path)
     http = TestClient(app, headers={"X-Review-API-Key": "correct-token"})
     workflow = app.state.review_workflow
 
     first = http.post("/api/review/tasks", data={"project_id": "PRJ-1", "source": "web"})
-    task_id = first.json()["task_id"]
-    workflow.plan_steps(task_id, ["resolve_inputs"], "someone")
-    workflow.transition_task(task_id, "running", "someone")
+    first_id = first.json()["task_id"]
+    workflow.plan_steps(first_id, ["resolve_inputs"], "someone")
+    workflow.transition_task(first_id, "running", "someone")
 
-    blocked = http.post("/api/review/tasks", data={"project_id": "PRJ-1", "source": "web"})
+    queued = http.post("/api/review/tasks", data={"project_id": "PRJ-1", "source": "web"})
 
-    assert blocked.status_code == 409
-    assert "in progress" in blocked.json()["detail"]
-    assert len(store.list_review_tasks("PRJ-1")) == 1
+    assert queued.status_code == 201          # 不再 409
+    body = queued.json()
+    queued_id = body["task_id"]
+    assert queued_id != first_id
+    assert body["status"] == "waiting_human"
+    assert body["queued"] is True             # 响应如实说明是排队
+    assert len(store.list_review_tasks("PRJ-1")) == 2
+
+    desktops: list[FakeDesktop] = []
+    registry = app.state.vps_report_registry
+
+    def factory(share_url, password):
+        desktop = FakeDesktop(share_url, password, registry=registry, task_id=queued_id)
+        desktops.append(desktop)
+        return desktop
+
+    worker = ReviewWorker(
+        workflow=workflow,
+        cache=cache,
+        gp_packer_client=FakeGpPacker(),
+        callback_base_url=CALLBACK,
+        report_secret=SECRET,
+        registry=registry,
+        desktop_factory=factory,
+    )
+
+    # 前一条还在跑：排队的那条不会被领取。
+    assert await worker.run_once() is False
+    assert workflow.list_steps(queued_id) == []
+
+    # 前一条跑完（停在人工上传）→ 排队的那条被自动领取并推进。
+    workflow.transition_task(first_id, "waiting_human", "someone")
+    assert await worker.run_once() is True
+    steps = {s.step_key: s for s in workflow.list_steps(queued_id)}
+    assert steps["verify_sha256"].status == "succeeded"
+    assert workflow.get_task(queued_id).status == "waiting_human"
+
+
+@pytest.mark.asyncio
+async def test_first_task_is_not_marked_queued(tmp_path):
+    app, store, cache = _app(tmp_path)
+    http = TestClient(app, headers={"X-Review-API-Key": "correct-token"})
+
+    created = http.post("/api/review/tasks", data={"project_id": "PRJ-1", "source": "web"})
+
+    assert created.status_code == 201
+    assert created.json()["queued"] is False
 
 
 @pytest.mark.asyncio

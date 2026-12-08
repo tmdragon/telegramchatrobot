@@ -2,7 +2,7 @@
 {% block title %}提审工作台 — checkGPRobot{% endblock %}
 {% block content %}
 <main class="page page--review">
-  <header><h1>提审工作台</h1><p>VPS 由项目表提供；提审准备任务创建后交由人工处理。</p></header>
+  <header><h1>提审工作台</h1><p>VPS 由项目表提供；提审准备任务创建后由后台 worker 自动领取并按步骤执行，只有 Play Console 上传与提交审核需要人工。</p></header>
   <section>
     <h2>项目 VPS 配置</h2>
     <p>VPS 信息由项目表的 VPS 列提供，这里只显示是否已配置；凭据不会显示在页面上。</p>
@@ -59,7 +59,7 @@
       <button type="submit">创建任务</button>
     </form>
     <p>创建只记录任务；任务建好后由后台 worker 自动领取并按步骤执行（会连接项目 VPS、下载 AAB 并校验 SHA256），进度回写到本页。</p>
-    <p>任务建好后状态是「等待人工」，意思是这条任务已经登记、排队等后台领取：<strong>不需要把项目编号或任务 ID 发给任何人</strong>，worker 每分钟扫一次队列，领到就开始执行。执行过程中需要你亲自做的只有一处：在 Play Console 里上传 AAB、提交审核（自动化到校验 SHA256 为止）。远程桌面的分享链接和访问密码由后台从项目表的「VPS虚拟机信息」列自动读取，你不用手动输入；只有那一格没填访问密码、或分享链接已过期时，才需要先去表格里更新。</p>
+    <p>任务建好后状态是「等待人工」，意思是这条任务已经登记、排队等后台领取：<strong>不需要把项目编号或任务 ID 发给任何人</strong>，worker 每分钟扫一次队列，领到就开始执行；同一个项目如果还有任务在跑，这条会排在它后面，等它跑完自动开始。执行过程中需要你亲自做的只有一处：在 Play Console 里上传 AAB、提交审核（自动化到校验 SHA256 为止）。远程桌面的分享链接和访问密码由后台从项目表的「VPS虚拟机信息」列自动读取，你不用手动输入；只有那一格没填访问密码、或分享链接已过期时，才需要先去表格里更新。</p>
     <h2>最近任务</h2>
     {% if tasks %}<table><thead><tr><th>任务 ID</th><th>项目</th><th>状态</th><th>来源</th><th>创建时间</th></tr></thead><tbody>{% for task in tasks %}<tr><td>{{ task.task_id }}</td><td>{{ task.project_id }}</td><td>{{ task.status }}</td><td>{{ task.source }}</td><td>{{ task.created_at.isoformat() }}</td></tr>{% endfor %}</tbody></table>{% else %}<p>暂无任务。</p>{% endif %}
   </section>
@@ -115,7 +115,9 @@
         });
         const result = await response.json();
         if (!response.ok) throw new Error(result.detail || '请求失败');
-        const text = `任务 ${result.task_id} 已创建，状态：${result.status}。后台会自动领取并按步骤执行，不需要把项目编号或任务 ID 发给任何人；进度会回写到本页。`;
+        const text = result.queued
+          ? `任务 ${result.task_id} 已排队，状态：${result.status}。同一个项目还有任务在跑，等它跑完后这条会自动开始；不需要把项目编号或任务 ID 发给任何人。`
+          : `任务 ${result.task_id} 已创建，状态：${result.status}。后台会自动领取并按步骤执行，不需要把项目编号或任务 ID 发给任何人；进度会回写到本页。`;
         let stored = false;
         try {
           sessionStorage.setItem(PENDING_KEY, JSON.stringify(text));

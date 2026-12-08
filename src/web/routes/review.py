@@ -170,10 +170,17 @@ def list_vps(request: Request, project_id: str | None = None):
 @router.post("/tasks", status_code=201)
 async def start_task(request: Request):
     body = await _request_data(request, TaskBody)
+    workflow = _workflow(request)
     try:
-        return _task_json(_workflow(request).start_task(body.project_id, body.source))
+        task = workflow.start_task(body.project_id, body.source)
     except ReviewWorkflowError as exc:
         raise HTTPException(status_code=exc.status_code, detail=exc.detail)
+    payload = _task_json(task)
+    # 同项目还有任务在跑 → 这条是排队等前一条；不是失败，调用方要能说出来。
+    payload["queued"] = workflow.has_in_flight_task(
+        task.project_id, exclude_task_id=task.task_id
+    )
+    return payload
 
 
 @router.get("/tasks")

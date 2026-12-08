@@ -19,7 +19,7 @@ from src.review.worker import ReviewWorker, STEP_KEYS
 from src.store.db import Store
 from src.store.review_build import ReviewBuildStore
 from src.web.cache import ProjectCache
-from src.web.review_workflow import ReviewWorkflow, ReviewWorkflowError
+from src.web.review_workflow import ReviewWorkflow
 
 VPS_CELL = (
     "https://host.invalid/i/remote/35?type=share&key=SECRETKEY&ipAddress=1.2.3.4\n"
@@ -285,16 +285,29 @@ async def test_duplicate_creation_reuses_the_queued_task(env):
 
 
 @pytest.mark.asyncio
-async def test_second_task_is_refused_while_one_is_in_flight(env):
+async def test_task_created_while_one_is_in_flight_gets_queued(env):
+    """同项目有任务在跑时不再 409：新任务排队，等前一条结束由 worker 领取。"""
     store, cache, workflow, registry, build_store = env
     first = workflow.start_task("PRJ-1", "web")
     workflow.plan_steps(first.task_id, ["resolve_inputs"], "worker")
     workflow.transition_task(first.task_id, "running", "worker")
 
-    with pytest.raises(ReviewWorkflowError) as exc:
-        workflow.start_task("PRJ-1", "web")
-    assert exc.value.status_code == 409
-    assert "in progress" in exc.value.detail
+    queued = workflow.start_task("PRJ-1", "web")
+    assert queued.task_id != first.task_id
+    assert queued.status == "waiting_human"
+    assert store.list_review_steps(queued.task_id) == []
+    assert workflow.has_in_flight_task("PRJ-1", exclude_task_id=queued.task_id) is True
+
+    worker = _worker(env)
+    _worker.task_id = queued.task_id
+    # 前一条还在跑：排队中的这条不会被领取。
+    assert await worker.run_once() is False
+
+    # 前一条跑完（停在人工上传）→ 排队的那条被自动领取并推进。
+    workflow.transition_task(first.task_id, "waiting_human", "worker")
+    assert await worker.run_once() is True
+    assert _steps(workflow, queued.task_id)["verify_sha256"].status == "succeeded"
+    assert workflow.get_task(queued.task_id).status == "waiting_human"
 
 
 @pytest.mark.asyncio

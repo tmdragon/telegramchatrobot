@@ -190,7 +190,10 @@ def test_vps_endpoint_is_disabled_and_task_round_trips(client):
         "created_at": "2000-01-01T00:00:00+00:00",
     })
     assert created.status_code == 201
-    task = created.json()
+    payload = created.json()
+    # queued 是创建响应独有的提示字段（列表/详情接口不带），比对前先摘掉。
+    assert payload["queued"] is False
+    task = {key: value for key, value in payload.items() if key != "queued"}
     assert task["task_id"] != "forged"
     assert task["status"] == "waiting_human"
     assert task["created_at"].startswith("20")
