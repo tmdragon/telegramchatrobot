@@ -22,9 +22,10 @@ from typing import Optional
 from fastapi import HTTPException
 
 from src.bot.notify_templates import render_notify_message
-from src.web.notify_alerts import alert_ad_conflict
+from src.web.notify_alerts import alert_ad_conflict, alert_status_write_failed
 from src.web.notify_delivery import deliver
 from src.web.notify_resolve import resolve_chat_ids, resolve_project
+from src.web.status_writer import STATUS_CLIENT_REVIEW, set_project_status
 
 log = logging.getLogger(__name__)
 
@@ -152,6 +153,10 @@ async def dispatch_notify(app, body) -> dict:
             },
         )
 
+    # 消息已经发到客户群了 → 把项目状态改成「对方验收中」。多群也只改一次；
+    # 写失败只记日志 + 告警管理员群，绝不影响这次通知的结果。
+    status_updated = await _mark_client_review(app, project.project_id)
+
     return {
         "ok": True,
         "deduped": False,
@@ -161,5 +166,34 @@ async def dispatch_notify(app, body) -> dict:
         "chat_ids": chat_ids,
         "sent": sent,
         "failed": failed,
+        "status_updated": status_updated,
         "message_preview": text,
     }
+
+
+async def _mark_client_review(app, project_id: str) -> bool:
+    """把状态写成「对方验收中」。返回是否真的改了（失败/已是对的状态都返回 False）。"""
+    try:
+        result = await set_project_status(
+            app, project_id, value=STATUS_CLIENT_REVIEW, actor="notify-api"
+        )
+    except Exception:  # noqa: BLE001 —— set_project_status 本身不抛，这里只是兜底
+        log.exception("status write crashed for notify (project=%s)", project_id)
+        return False
+    if result.ok:
+        return result.written
+    log.warning(
+        "notify: 状态写回失败 project=%s target=%s error=%s",
+        project_id, STATUS_CLIENT_REVIEW, result.error,
+    )
+    try:
+        await alert_status_write_failed(
+            app,
+            project_id=project_id,
+            target_status=STATUS_CLIENT_REVIEW,
+            error=result.error or "unknown error",
+            actor="notify-api",
+        )
+    except Exception:  # noqa: BLE001 —— 告警失败也不能让通知接口报错
+        log.exception("notify: 状态写回告警失败 project=%s", project_id)
+    return False

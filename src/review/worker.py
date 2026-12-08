@@ -61,6 +61,7 @@ class ReviewWorker:
         builds: BuildCoordinator | None = None,
         artifact_type: str = "aab",
         desktop_factory: Callable[[str, str], Any] | None = None,
+        on_start_review: Callable[[str], Any] | None = None,
     ) -> None:
         self._workflow = workflow
         self._cache = cache
@@ -69,6 +70,8 @@ class ReviewWorker:
         self._secret = report_secret or ""
         self._artifact_type = artifact_type
         self._desktop_factory = desktop_factory or self._default_desktop
+        # 「开始提审」的钩子：把项目状态写回表格（写「复审中」）。失败不连累任务。
+        self._on_start_review = on_start_review
         self._lock = asyncio.Lock()
         self._vps = VpsOps(
             registry=registry, secret=report_secret, callback_base=callback_base_url
@@ -126,8 +129,20 @@ class ReviewWorker:
             if task is None:
                 return False
             log.info("review-worker: 领取任务 %s（项目 %s）", task.task_id, task.project_id)
+            # 领取即「开始提审」：把项目状态写回表格。放在 plan_steps 之前——
+            # 万一进程在这之后崩了，任务还没有步骤，下一轮会被重新领取，状态也就补上了。
+            await self._mark_review_started(task.project_id)
             await self._run_task(task)
             return True
+
+    async def _mark_review_started(self, project_id: str) -> None:
+        """触发「开始提审」的状态写回。**任何失败都只记日志，不让任务失败。**"""
+        if self._on_start_review is None:
+            return
+        try:
+            await self._on_start_review(project_id)
+        except Exception:  # noqa: BLE001
+            log.exception("review-worker: 开始提审的状态写回失败（project=%s）", project_id)
 
     async def _run_task(self, task: ReviewTask) -> None:
         task_id = task.task_id

@@ -134,6 +134,37 @@ def render_ad_conflict_alert(
     return "\n".join(lines)
 
 
+def render_status_write_alert(
+    *,
+    project_id: str,
+    target_status: str,
+    error: str,
+    actor: str,
+    now: datetime,
+) -> str:
+    """状态写回表格失败时的告警（发管理员群）。
+
+    写状态是附加动作：通知已经发出去了 / 提审已经在跑了，这里只是告诉管理员
+    "表格里的状态没跟着改"，好去表格里手工补。
+    """
+    pid = escape_code_entity(project_id)
+    target = escape_markdown_v2(target_status or "—")
+    err = escape_markdown_v2(error or "unknown error")
+    who = escape_markdown_v2(actor or "—")
+    lines = [
+        "⚠️ *项目状态写回表格失败*",
+        f"▸ 项目编号：`{pid}`",
+        f"▸ 目标状态：{target}",
+        f"▸ 触发方：{who}",
+        f"▸ 错误：{err}",
+        "",
+        "主流程不受影响（通知已发出 / 提审在跑），但表格里的状态没跟着改，请手工补。",
+        "",
+        f"— `{now.astimezone(DISPLAY_TZ).strftime('%m-%d %H:%M')}` 状态写回",
+    ]
+    return "\n".join(lines)
+
+
 def render_gp_notify_alert(
     *,
     project_id: str,

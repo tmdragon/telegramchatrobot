@@ -7,7 +7,7 @@
 
 | | `/api/v1/projects/{id}`（查询） | `/api/v1/notify/project`（通知） |
 |---|---|---|
-| 副作用 | 无，只读 | **有**：会往客户群发消息 |
+| 副作用 | 无，只读 | **有**：会往客户群发消息；成功后把项目状态写成「对方验收中」（2026-12-08 起） |
 | KEY | `public_api_key` | `notify_api_key`（独立一把） |
 | 配置项为空时 | 路由不注册，外部访问 404 | 路由不注册，外部访问 404 |
 
@@ -181,11 +181,16 @@ POST /api/v1/notify/project?key=<KEY>   # 兜底(简单脚本)
   "chat_ids": ["-1001111111"],
   "sent": 1,
   "failed": 0,
+  "status_updated": true,
   "message_preview": "📦 *`WW-001` 塔防*\n▸ 包名：`com.gggame.towerup`\n..."
 }
 ```
 
 `message_preview` 是实际发出去的那条消息全文（已按 MarkdownV2 转义），方便调用方自查。
+
+`status_updated`（2026-12-08 新增）：消息发出后，后台会把该项目在 Google Sheets 里的
+状态写成「对方验收中」；`true` = 这次真的改了，`false` = 已经是该状态（没重复写）或
+写回失败（**不影响本次通知**，失败会记日志并告警管理员群）。一个项目关联多个群时也只写一次。
 
 ### 错误码一览
 

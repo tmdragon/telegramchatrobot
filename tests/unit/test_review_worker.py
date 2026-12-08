@@ -220,7 +220,7 @@ def env(tmp_path):
 
 
 def _worker(env, *, desktop_kwargs=None, link=None, secret=SECRET, callback=CALLBACK,
-            packer=None, with_builds=False):
+            packer=None, with_builds=False, on_start_review=None):
     store, cache, workflow, registry, build_store = env
     created: list[FakeDesktop] = []
 
@@ -247,6 +247,7 @@ def _worker(env, *, desktop_kwargs=None, link=None, secret=SECRET, callback=CALL
         registry=registry,
         builds=builds,
         desktop_factory=factory,
+        on_start_review=on_start_review,
     )
     worker._created = created
     worker._packer = gp
@@ -684,3 +685,60 @@ async def test_build_row_is_recovered_after_worker_crash(env):
     assert await worker.run_once() is True
     assert len(packer.create_calls) == 1
     assert workflow.get_task(task.task_id).status == "waiting_human"
+
+
+# ---------- 开始提审 → 状态写回 ----------
+
+
+@pytest.mark.asyncio
+async def test_claiming_task_marks_review_started_once(env):
+    """领取任务 = 开始提审 → 触发一次状态写回（写「复审中」由 main.py 接线）。"""
+    store, cache, workflow, registry, build_store = env
+    task = workflow.start_task("PRJ-1", "web")
+    marked: list[str] = []
+
+    async def on_start(project_id):
+        marked.append(project_id)
+
+    worker = _worker(env, on_start_review=on_start)
+    _worker.task_id = task.task_id
+
+    assert await worker.run_once() is True
+    assert marked == ["PRJ-1"]
+
+    # 任务已经开过工：再扫不会再触发（也不会被重复领取）。
+    assert await worker.run_once() is False
+    assert marked == ["PRJ-1"]
+
+
+@pytest.mark.asyncio
+async def test_status_write_failure_does_not_fail_the_task(env):
+    """状态写回失败只记日志，不能把提审任务带崩。"""
+    store, cache, workflow, registry, build_store = env
+    task = workflow.start_task("PRJ-1", "web")
+
+    async def boom(project_id):
+        raise RuntimeError("gspread quota exceeded")
+
+    worker = _worker(env, on_start_review=boom)
+    _worker.task_id = task.task_id
+
+    assert await worker.run_once() is True
+    steps = _steps(workflow, task.task_id)
+    assert steps["verify_sha256"].status == "succeeded"
+    assert workflow.get_task(task.task_id).status == "waiting_human"
+
+
+@pytest.mark.asyncio
+async def test_status_write_is_not_triggered_when_nothing_to_pick(env):
+    store, cache, workflow, registry, build_store = env
+    marked: list[str] = []
+
+    async def on_start(project_id):
+        marked.append(project_id)
+
+    worker = _worker(env, on_start_review=on_start)
+    _worker.task_id = "none"
+
+    assert await worker.run_once() is False
+    assert marked == []

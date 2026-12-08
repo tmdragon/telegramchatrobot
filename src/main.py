@@ -147,6 +147,35 @@ def main(argv: list[str] | None = None) -> int:
 
     review_build_store = ReviewBuildStore(store.db_path)
     review_build_store.init_schema()
+
+    # 「开始提审」要把项目状态写回表格，失败还要告警管理员群——告警通道挂在 app.state 上，
+    # 而 worker 必须在 create_app 之前建好（scheduler 要带着它进去），所以延迟取 app。
+    app_ref: dict[str, object] = {}
+
+    async def mark_review_started(project_id: str) -> None:
+        app = app_ref.get("app")
+        if app is None:
+            return
+        from src.web.notify_alerts import alert_status_write_failed
+        from src.web.status_writer import STATUS_SECOND_REVIEW, set_project_status
+
+        result = await set_project_status(
+            app, project_id, value=STATUS_SECOND_REVIEW, actor="review-worker"
+        )
+        if result.ok:
+            return
+        print(f"[review-worker] 状态写回失败 project={project_id}: {result.error}")
+        try:
+            await alert_status_write_failed(
+                app,
+                project_id=project_id,
+                target_status=STATUS_SECOND_REVIEW,
+                error=result.error or "unknown error",
+                actor="review-worker",
+            )
+        except Exception as exc:  # noqa: BLE001 —— 告警失败不能连累提审任务
+            print(f"[review-worker] 状态写回告警失败 project={project_id}: {exc}")
+
     review_worker = None
     if cfg.review_worker_enabled:
         from src.review.build import BuildCoordinator
@@ -171,6 +200,8 @@ def main(argv: list[str] | None = None) -> int:
                     gp_packer=gp_packer_client,
                     callback_base_url=cfg.review_callback_base_url,
                 ),
+                # 领取任务 = 开始提审 → 状态写「复审中」。
+                on_start_review=mark_review_started,
             )
             print("[review-worker] 已启用（串行，每 60 秒扫一次）")
     from src.scheduler.jobs import add_review_worker_job
@@ -192,6 +223,8 @@ def main(argv: list[str] | None = None) -> int:
     )
     app.state.cache = cache
     app.state.review_workflow.cache = cache
+    # 「开始提审」的状态写回要读 app.state（sheet_repo / store / cache）与告警通道。
+    app_ref["app"] = app
     # 与 worker 共用同一个回执登记处（create_app 里先建了一个占位实例）。
     app.state.vps_report_registry = vps_report_registry
     # 与 worker 共用同一个构建记录表实例。

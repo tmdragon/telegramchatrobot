@@ -18,6 +18,7 @@ from typing import Optional
 from src.bot.notify_templates import (
     render_ad_conflict_alert,
     render_gp_notify_alert,
+    render_status_write_alert,
     render_unmatched_alert,
 )
 
@@ -26,6 +27,7 @@ log = logging.getLogger(__name__)
 ALERT_PREFIX_UNMATCHED = "alert:unmatched:"
 ALERT_PREFIX_AD_CONFLICT = "alert:ad-conflict:"
 ALERT_PREFIX_GP_NOTIFY = "alert:gp-notify:"
+ALERT_PREFIX_STATUS_WRITE = "alert:status-write:"
 
 
 def admin_targets(app) -> list[str]:
@@ -139,5 +141,26 @@ async def alert_gp_notify_failed(app, *, project_id: str, error: str, now=None) 
     text = render_gp_notify_alert(project_id=project_id, error=error, now=now)
     key = ALERT_PREFIX_GP_NOTIFY + "|".join(
         str(x or "") for x in (project_id, error)
+    )
+    return await _send_alert(app, text, key=key)
+
+
+async def alert_status_write_failed(
+    app, *, project_id: str, target_status: str, error: str, actor: str, now=None
+) -> list[str]:
+    """项目状态写回表格失败 → 告警管理员群。返回送达的 chat_id。
+
+    主流程（通知已发 / 提审在跑）不受影响，这只是提醒去表格里手工补状态。
+    """
+    now = now or datetime.now(timezone.utc)
+    text = render_status_write_alert(
+        project_id=project_id,
+        target_status=target_status,
+        error=error,
+        actor=actor,
+        now=now,
+    )
+    key = ALERT_PREFIX_STATUS_WRITE + "|".join(
+        str(x or "") for x in (project_id, target_status, actor)
     )
     return await _send_alert(app, text, key=key)
