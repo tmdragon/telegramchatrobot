@@ -180,6 +180,7 @@ async def project_detail(request: Request, project_id: str):
     bound_machine_ids: list[str] = []
     bound_machines: list[dict] = []
     if machine_store is not None:
+        from src.web.customer_source import distribution
         from src.web.vps_expiry import expiry_state
         from src.web.vps_share_link import PROVIDER_LABELS
 
@@ -187,8 +188,14 @@ async def project_detail(request: Request, project_id: str):
             text = f"{m['machine_id']} · {PROVIDER_LABELS.get(m['provider'], m['provider'])}"
             return f"{text} · {m['external_no']}" if m["external_no"] else text
 
+        bindings = machine_store.all_bindings()
         for m in machine_store.list_machines():
-            vps_machines.append({"machine_id": m["machine_id"], "label": _label(m)})
+            vps_machines.append({
+                "machine_id": m["machine_id"],
+                "label": _label(m),
+                # 客户来源分布：只提示，不拦绑定。
+                "source_dist": distribution(bindings.get(m["machine_id"], [])),
+            })
         # 每次请求都现查绑定（SQLite，无缓存）——表格里那一格只读、不再作为呈现依据。
         for m in machine_store.machines_of_project(project_id):
             bound_machine_ids.append(m["machine_id"])
@@ -202,6 +209,7 @@ async def project_detail(request: Request, project_id: str):
                 "has_password": bool(m["password"]),
                 "expires_at": m.get("expires_at"),
                 "expiry": expiry_state(m.get("expires_at")),
+                "source_dist": distribution(bindings.get(m["machine_id"], [])),
             })
 
     return templates.TemplateResponse(

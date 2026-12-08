@@ -35,8 +35,10 @@
                  placeholder="输入编号关键字搜索后点选，如 MD-08" autocomplete="off">
           <ul class="vps-picker__list" data-picker-list hidden></ul>
           <div class="vps-picker__hint" data-picker-hint></div>
+          <div class="vps-src-hint" data-source-existing hidden></div>
+          <div class="vps-src-hint" data-source-live></div>
         </div>
-        <span class="vps-muted">搜索后点选；一台机器可绑多个项目；一个项目只能绑一台机器</span>
+        <span class="vps-muted">搜索后点选；一台机器可绑多个项目；一个项目只能绑一台机器；来源分布只是提示，不会拦你</span>
       </div>
       <div class="vps-form-row">
         <label class="vps-label" for="vps-note">备注</label>
@@ -49,15 +51,16 @@
 
   <section class="vps-section">
     <h2>机器列表</h2>
+    <p class="vps-muted">客户来源 = 项目编号第一个「-」之前的部分（MD-0853 → MD，没有「-」算「无前缀」）。同一台机器上同一来源的已绑定项目数：≤2 绿、3~5 黄、>5 红 —— 只是提示，不拦绑定。</p>
     <div id="vps-message-list" role="status" aria-live="polite"></div>
     <table class="vps-table">
       <thead>
         <tr>
           <th>系统编号</th><th>来源</th><th>对方编号</th><th>访问链接</th>
-          <th>访问密码</th><th>有效期</th><th>关联项目</th><th>占用情况</th><th>备注</th><th>操作</th>
+          <th>访问密码</th><th>有效期</th><th>关联项目</th><th>客户来源分布</th><th>占用情况</th><th>备注</th><th>操作</th>
         </tr>
       </thead>
-      <tbody id="vps-tbody"><tr><td colspan="10">加载中…</td></tr></tbody>
+      <tbody id="vps-tbody"><tr><td colspan="11">加载中…</td></tr></tbody>
     </table>
   </section>
 </main>
@@ -94,6 +97,30 @@
     return response.json();
   }
 
+  // ---------- 客户来源分布（只提示，不拦绑定） ----------
+  // 规则与阈值都在后端 src/web/customer_source.py，这里只负责把结果画成徽章。
+  async function previewSources(ids) {
+    const response = await fetch('/api/vps/sources/preview', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ project_ids: ids || [] }),
+    });
+    if (!response.ok) return null;
+    return response.json();
+  }
+
+  function renderSourceChips(dist) {
+    if (!dist || !dist.length) return '<span class="vps-muted">暂无</span>';
+    const multi = dist.length > 1;
+    return dist.map((d) => {
+      const isTop = d.top && multi;
+      const cls = `vps-chip vps-chip--src-${d.level}` + (isTop ? ' vps-chip--src-top' : '');
+      const text = `${esc(d.source)}×${d.count}` + (d.level_text ? ` ${esc(d.level_text)}` : '')
+        + (isTop ? ' · 最多' : '');
+      const title = `同一来源 ${d.source} 已绑 ${d.count} 个项目（≤2 绿、3~5 黄、>5 红）；仅提示，不拦绑定`;
+      return `<span class="${cls}" title="${esc(title)}">${text}</span>`;
+    }).join(' ');
+  }
+
   async function verifyIds(ids) {
     // 用同一个后台接口核对「这些编号真的存在吗」，返回不存在的那些。
     const unknown = [];
@@ -111,14 +138,30 @@
     const input = root.querySelector('[data-picker-input]');
     const list = root.querySelector('[data-picker-list]');
     const hint = root.querySelector('[data-picker-hint]');
+    const liveBox = root.querySelector('[data-source-live]');
     let selected = [];
+    let sourceMap = {};
     let timer = null;
 
     function renderChips() {
       chips.innerHTML = selected.length
         ? selected.map((id) => `<span class="vps-chip vps-chip--picked">${esc(id)}` +
+            (sourceMap[id] ? ` · 来源 ${esc(sourceMap[id])}` : '') +
             `<button type="button" class="vps-chip__x" data-chip-remove="${esc(id)}" aria-label="移除">×</button></span>`).join('')
         : '<span class="vps-muted">未选择项目</span>';
+    }
+
+    // 每次增删标签都重算一次来源分布（后端算，前端只画）。
+    async function refreshSources() {
+      renderChips();
+      if (!liveBox) return;
+      let data = null;
+      try { data = await previewSources(selected); } catch (err) { data = null; }
+      if (!data) { liveBox.textContent = ''; return; }
+      sourceMap = data.sources || {};
+      liveBox.innerHTML = '<span class="vps-src-hint__label">按当前选择的来源分布（仅提示）：</span>'
+        + renderSourceChips(data.distribution);
+      renderChips();
     }
 
     function renderList(items) {
@@ -126,7 +169,8 @@
       if (!usable.length) { list.hidden = true; list.innerHTML = ''; return; }
       list.innerHTML = usable.map((it) =>
         `<li><button type="button" data-pick="${esc(it.project_id)}">` +
-        `${esc(it.project_id)} · ${esc(it.project_name || '（未命名）')} · ${esc(it.status_label)}</button></li>`).join('');
+        `${esc(it.project_id)} · ${esc(it.project_name || '（未命名）')} · ${esc(it.status_label)}` +
+        (it.source ? ` · 来源 ${esc(it.source)}` : '') + `</button></li>`).join('');
       list.hidden = false;
     }
 
@@ -146,7 +190,7 @@
       ids.forEach((id) => { if (!selected.includes(id)) selected.push(id); });
       input.value = '';
       hint.textContent = '';
-      renderChips();
+      await refreshSources();
     }
 
     input.addEventListener('input', () => {
@@ -172,18 +216,18 @@
       input.value = '';
       hint.textContent = '';
       list.hidden = true;
-      renderChips();
+      refreshSources();
     });
     chips.addEventListener('click', (event) => {
       const btn = event.target.closest('[data-chip-remove]');
       if (!btn) return;
       selected = selected.filter((id) => id !== btn.dataset.chipRemove);
-      renderChips();
+      refreshSources();
     });
 
     return {
       get selected() { return selected.slice(); },
-      setSelected(ids) { selected = (ids || []).slice(); renderChips(); },
+      setSelected(ids) { selected = (ids || []).slice(); refreshSources(); },
     };
   }
 
@@ -195,11 +239,11 @@
     const response = await fetch('/api/vps/machines');
     const data = await response.json();
     if (!response.ok) {
-      tbody.innerHTML = `<tr><td colspan="10">${esc(data.detail || '加载失败')}</td></tr>`;
+      tbody.innerHTML = `<tr><td colspan="11">${esc(data.detail || '加载失败')}</td></tr>`;
       return;
     }
     if (!data.machines.length) {
-      tbody.innerHTML = '<tr><td colspan="10">还没有机器，先在上面加一台。</td></tr>';
+      tbody.innerHTML = '<tr><td colspan="11">还没有机器，先在上面加一台。</td></tr>';
       return;
     }
     tbody.innerHTML = data.machines.map((m) => {
@@ -251,12 +295,15 @@
                      placeholder="输入编号关键字搜索后点选" autocomplete="off">
               <ul class="vps-picker__list" data-picker-list hidden></ul>
               <div class="vps-picker__hint" data-picker-hint></div>
+              <div class="vps-src-hint" data-source-existing><span class="vps-src-hint__label">机器现有（仅提示）：</span>${renderSourceChips(m.source_dist)}</div>
+              <div class="vps-src-hint" data-source-live></div>
             </div>
             <button type="button" class="vps-projects-save" data-projects-save="${esc(m.machine_id)}">保存</button>
             <button type="button" class="vps-projects-cancel" data-projects-cancel="${esc(m.machine_id)}">取消</button>
           </div>
           <button type="button" class="vps-projects-open" data-projects-open="${esc(m.machine_id)}">编辑项目</button>
         </td>
+        <td class="vps-src-cell">${renderSourceChips(m.source_dist)}</td>
         <td>${occupied}</td>
         <td>${esc(m.note) || '<span class="vps-muted">—</span>'}</td>
         <td><button type="button" class="vps-del-btn" data-del="${esc(m.machine_id)}" data-occupied="${m.occupied}">删除</button></td>

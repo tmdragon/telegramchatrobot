@@ -22,6 +22,7 @@ from fastapi.responses import HTMLResponse, RedirectResponse
 from pydantic import BaseModel
 
 from src.models.review import ReviewAudit
+from src.web.customer_source import distribution, source_of
 from src.web.review_auth import SESSION_COOKIE, authenticate
 from src.web.vps_expiry import expiry_state
 from src.web.vps_occupancy import (
@@ -68,6 +69,10 @@ class ProjectsBody(BaseModel):
 
 class SharePreviewBody(BaseModel):
     text: str
+
+
+class SourcePreviewBody(BaseModel):
+    project_ids: list[str] = []
 
 
 class CredentialsBody(BaseModel):
@@ -123,6 +128,8 @@ def _view(machine: dict, occupancy: dict, projects: list[str]) -> dict:
         "note": machine["note"] or "",
         "enabled": machine["enabled"],
         "projects": projects,
+        # 客户来源分布：只提示，不拦绑定（阈值只在 src/web/customer_source.py 里定义）。
+        "source_dist": distribution(projects),
         "occupied": occupancy["occupied"],
         "occupying_projects": occupancy["projects"],
         "occupying_reasons": occupancy["reasons"],
@@ -238,10 +245,27 @@ def search_projects(request: Request, q: str = "", limit: int = 20):
             "project_id": p.project_id,
             "project_name": p.project_name or "",
             "status_label": project_status_label(p),
+            "source": source_of(p.project_id),
         }
         for p in matched[:limit]
     ]
     return {"items": items, "total": len(matched), "limit": limit}
+
+
+@router.post("/sources/preview")
+async def preview_sources(request: Request):
+    """按当前选中的项目算来源分布 —— **只提示，不拦绑定**。
+
+    「添加机器」「编辑项目」的选择器每次增删标签都调它，规则与列表页完全一致。
+    """
+    _identity(request)
+    body = await _json_body(request, SourcePreviewBody)
+    ids = list(dict.fromkeys((pid or "").strip() for pid in body.project_ids))
+    ids = [pid for pid in ids if pid]
+    return {
+        "sources": {pid: source_of(pid) for pid in ids},
+        "distribution": distribution(ids),
+    }
 
 
 @router.post("/machines/{machine_id}/credentials/preview")

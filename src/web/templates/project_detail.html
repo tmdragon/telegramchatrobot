@@ -37,6 +37,19 @@
       <a href="/vps">去 VPS 管理</a>
     </div>
     <div id="vps-bind-message" role="status" aria-live="polite"></div>
+    <div class="vps-src-hints" id="vps-src-hints">
+      {% for machine in vps_machines %}
+      <div class="vps-src-hint" data-src-hint="{{ machine.machine_id }}"{% if machine.machine_id not in bound_machine_ids %} hidden{% endif %}>
+        <span class="vps-src-hint__label">这台机器的客户来源分布（仅提示，不拦绑定）：</span>
+        {% for d in machine.source_dist %}
+        <span class="vps-chip vps-chip--src-{{ d.level }}{% if d.top and machine.source_dist|length > 1 %} vps-chip--src-top{% endif %}"
+              title="同一来源 {{ d.source }} 已绑 {{ d.count }} 个项目（≤2 绿、3~5 黄、>5 红）">{{ d.source }}×{{ d.count }}{% if d.level_text %} {{ d.level_text }}{% endif %}{% if d.top and machine.source_dist|length > 1 %} · 最多{% endif %}</span>
+        {% else %}
+        <span class="vps-muted">暂无绑定项目</span>
+        {% endfor %}
+      </div>
+      {% endfor %}
+    </div>
     {% if bound_machines %}
     <div class="vps-bind__machines">
       {% for machine in bound_machines %}
@@ -323,6 +336,16 @@
     if (!select || !save) return;
     const projectId = select.dataset.projectId;
     const initial = select.value;
+    // 选机器时同步显示这台机器的客户来源分布（只提示，不拦绑定）。
+    const hintRoot = document.getElementById('vps-src-hints');
+    function syncSourceHint() {
+      if (!hintRoot) return;
+      for (const node of hintRoot.querySelectorAll('[data-src-hint]')) {
+        node.hidden = node.dataset.srcHint !== select.value;
+      }
+    }
+    select.addEventListener('change', syncSourceHint);
+    syncSourceHint();
     save.addEventListener('click', async () => {
       const target = select.value;
       save.disabled = true;
