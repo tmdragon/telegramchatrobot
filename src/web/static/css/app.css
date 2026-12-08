@@ -1399,3 +1399,108 @@ a.chip:hover {
   border: 1px solid var(--c-border-soft);
   border-radius: var(--r-sm);
 }
+/* ===== 提审工作台：分节与任务进度卡片 =====
+ * 第一屏放「建任务 + 任务进度」，信息表在下面；进度卡片用色块区分
+ * 已完成 / 进行中 / 等人工 / 等构建 / 失败 / 待执行，一眼能看出卡在哪。
+ */
+.review-section { margin-bottom: var(--s-6); }
+.review-section--primary {
+  padding: var(--s-4);
+  background: var(--c-surface);
+  border: 1px solid var(--c-border);
+  border-radius: var(--r-md);
+}
+
+.review-progress { display: grid; gap: var(--s-3); }
+.review-card {
+  padding: var(--s-4);
+  background: var(--c-surface);
+  border: 1px solid var(--c-border);
+  border-radius: var(--r-md);
+}
+.review-card__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--s-3);
+  flex-wrap: wrap;
+}
+.review-card__project { font-weight: 600; }
+.review-card__id {
+  margin-left: var(--s-2);
+  font-size: 12px;
+  color: var(--c-text-subtle);
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+.review-card__headline { margin: var(--s-2) 0 var(--s-3); color: var(--c-text); font-size: 14px; }
+.review-card__meta { margin: var(--s-3) 0 0; font-size: 12px; color: var(--c-text-muted); }
+.review-card__error { margin-left: var(--s-2); color: var(--c-danger); }
+
+.review-badge {
+  padding: 2px 8px;
+  font-size: 12px;
+  border-radius: 999px;
+  background: var(--c-muted-soft);
+  color: var(--c-muted);
+}
+.review-badge--running { background: var(--c-primary-soft); color: var(--c-primary); }
+.review-badge--awaiting_build { background: var(--c-purple-soft); color: var(--c-purple); }
+.review-badge--awaiting_approval { background: var(--c-warning-soft); color: var(--c-warning); }
+.review-badge--waiting_human { background: var(--c-warning-soft); color: var(--c-warning); }
+.review-badge--completed { background: var(--c-success-soft); color: var(--c-success); }
+.review-badge--failed { background: var(--c-danger-soft); color: var(--c-danger); }
+
+.review-stepper {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(128px, 1fr));
+  gap: var(--s-2);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.review-step {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: var(--s-2);
+  background: var(--c-surface-2);
+  border: 1px solid var(--c-border-soft);
+  border-radius: var(--r-sm);
+}
+.review-step__index {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--c-text-subtle);
+  background: var(--c-surface);
+  border: 1px solid var(--c-border);
+  border-radius: 50%;
+}
+.review-step__label { font-size: 13px; color: var(--c-text); }
+.review-step__state { font-size: 11px; color: var(--c-text-subtle); }
+/* 人工步骤（上传 Play Console / 提交审核）用虚线边框标出来，别让人以为它们卡住了。 */
+.review-step--manual { border-style: dashed; }
+
+.review-step--done { background: var(--c-success-soft); border-color: var(--c-success); }
+.review-step--done .review-step__index { color: var(--c-success); border-color: var(--c-success); }
+.review-step--done .review-step__state { color: var(--c-success); }
+
+.review-step--active { background: var(--c-primary-soft); border-color: var(--c-primary); }
+.review-step--active .review-step__index { color: var(--c-primary); border-color: var(--c-primary); }
+.review-step--active .review-step__state { color: var(--c-primary); font-weight: 600; }
+
+.review-step--human { background: var(--c-warning-soft); border-color: var(--c-warning); }
+.review-step--human .review-step__index { color: var(--c-warning); border-color: var(--c-warning); }
+.review-step--human .review-step__state { color: var(--c-warning); font-weight: 600; }
+
+.review-step--waiting { background: var(--c-purple-soft); border-color: var(--c-purple); }
+.review-step--waiting .review-step__state { color: var(--c-purple); font-weight: 600; }
+
+.review-step--failed { background: var(--c-danger-soft); border-color: var(--c-danger); }
+.review-step--failed .review-step__state { color: var(--c-danger); font-weight: 600; }
+
+.review-step--skipped { opacity: 0.6; }

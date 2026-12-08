@@ -12,6 +12,7 @@ from src.web.review_auth import (
     create_session,
     sanitize_actor,
 )
+from src.web.review_progress import build_progress
 
 router = APIRouter()
 
@@ -137,6 +138,10 @@ def review_workflow_page(request: Request):
         }
         for task in tasks[:5]
     ]
+    # 进度卡片：第一屏就能看到「进行到哪一步 / 哪些完成 / 哪些等人工」。
+    progress = [
+        build_progress(item["task"], item["steps"]) for item in details
+    ]
     return app.state.templates.TemplateResponse(
         request=request,
         name="review_workflow.html",
@@ -147,5 +152,6 @@ def review_workflow_page(request: Request):
             "artifacts": _artifact_rows(cache) if cache else [],
             "tasks": tasks[:20],
             "details": details,
+            "progress": progress,
         },
     )

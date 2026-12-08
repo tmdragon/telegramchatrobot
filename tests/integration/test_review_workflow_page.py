@@ -58,9 +58,76 @@ def test_review_page_puts_task_feedback_next_to_the_form(tmp_path):
     response = TestClient(app, headers={"X-Review-API-Key": "test-key"}).get("/review")
 
     assert response.status_code == 200
-    # 这一页有 233 行产物表格，建任务的结果提示放在页首等于看不见：必须紧挨着表单。
+    # 建任务的结果提示必须紧挨着表单。
     assert response.text.index("启动提审准备任务") < response.text.index('id="review-message"')
     assert response.text.index('id="review-message"') < response.text.index('id="task-form"')
+
+
+def test_create_task_area_is_above_the_info_tables(tmp_path):
+    """创建任务要在第一屏：必须排在 VPS 配置表和产物链接表之前。"""
+    store = Store(tmp_path / "review.db")
+    store.init_schema()
+    cfg = MagicMock()
+    cfg.review_api_key = "test-key"
+    app = create_app(cfg, store, MagicMock(), MagicMock())
+
+    text = TestClient(app, headers={"X-Review-API-Key": "test-key"}).get("/review").text
+
+    assert text.index("启动提审准备任务") < text.index("项目 VPS 配置")
+    assert text.index("启动提审准备任务") < text.index("项目产物下载链接")
+    # 进度展示也在信息表之前。
+    assert text.index("任务进度") < text.index("项目 VPS 配置")
+
+
+def test_review_page_renders_progress_cards_with_step_states(tmp_path):
+    """进度卡片要能一眼看出：哪步完成、哪步在跑、哪步等人工。"""
+    store = Store(tmp_path / "review.db")
+    store.init_schema()
+    cfg = MagicMock()
+    cfg.review_api_key = "test-key"
+    app = create_app(cfg, store, MagicMock(), MagicMock())
+    workflow = app.state.review_workflow
+
+    task = workflow.start_task("PRJ-1", "web") if app.state.cache.get("PRJ-1") else None
+    if task is None:
+        # 夹具里没有项目时直接塞一条任务，页面渲染只需要 store 里的数据。
+        from datetime import datetime, timezone
+
+        from src.models.review import ReviewTask
+
+        now = datetime.now(timezone.utc)
+        task = ReviewTask("task-1", "PRJ-1", "vps-1", "running", "web", now, now)
+        store.create_review_task(task)
+    workflow.plan_steps(task.task_id, [
+        "resolve_inputs", "build_aab", "open_remote_desktop", "download_aab_on_vps",
+        "verify_sha256", "upload_to_play_console", "submit_for_review",
+    ], "worker")
+    steps = {s.step_key: s for s in workflow.list_steps(task.task_id)}
+
+    def _drive(key: str, target: str) -> None:
+        """按合法转移把步骤推到目标状态（pending → ready → running → 终态）。"""
+        step = steps[key]
+        if target == "skipped":
+            workflow.update_step(step.step_id, "skipped", "worker")
+            return
+        for status in ("ready", "running", target):
+            workflow.update_step(step.step_id, status, "worker")
+
+    _drive("resolve_inputs", "succeeded")
+    _drive("build_aab", "skipped")
+    _drive("open_remote_desktop", "succeeded")
+    _drive("download_aab_on_vps", "running")
+
+    text = TestClient(app, headers={"X-Review-API-Key": "test-key"}).get("/review").text
+
+    assert "review-progress" in text
+    assert "review-step--done" in text          # 已完成
+    assert "review-step--active" in text        # 进行中
+    assert "review-step--pending" in text       # 待执行
+    assert "review-step--manual" in text        # 人工步骤标记
+    assert "下载 AAB" in text and "解析输入" in text
+    assert "已完成 2/7 步" in text
+    assert "进行到第 4 步" in text
 
 
 def test_review_page_is_reachable_from_the_sidebar(tmp_path):
