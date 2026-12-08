@@ -23,7 +23,7 @@ from pydantic import BaseModel
 
 from src.models.review import ReviewAudit
 from src.web.review_auth import SESSION_COOKIE, authenticate
-from src.web.vps_occupancy import machine_occupancy
+from src.web.vps_occupancy import machine_occupancy, project_occupancy_detail
 from src.web.vps_share_link import (
     PROVIDER_EXTERNAL,
     PROVIDER_LABELS,
@@ -43,6 +43,8 @@ class MachineBody(BaseModel):
     external_no: Optional[str] = None
     note: Optional[str] = None
     expires_at: Optional[str] = None
+    project_ids: list[str] = []
+    rebind: bool = False
 
 
 class ParseBody(BaseModel):
@@ -51,6 +53,12 @@ class ParseBody(BaseModel):
 
 class BindBody(BaseModel):
     project_id: str
+    rebind: bool = False
+
+
+class ProjectsBody(BaseModel):
+    project_ids: list[str]
+    rebind: bool = False
 
 
 def _identity(request: Request) -> tuple[str, str | None]:
@@ -104,19 +112,87 @@ def _view(machine: dict, occupancy: dict, projects: list[str]) -> dict:
     }
 
 
+def _project_details(request: Request, machine_id: str) -> list[dict]:
+    """这台机器绑定的每个项目：编号 + 当前状态 + 占用/空闲 + 原因。"""
+    cache = getattr(request.app.state, "cache", None)
+    projects_by_id = {p.project_id: p for p in (cache.list_projects() if cache else [])}
+    tasks = request.app.state.store.list_review_tasks()
+    bound = _machines(request).projects_of(machine_id)
+    return [
+        project_occupancy_detail(pid, projects_by_id.get(pid), tasks) for pid in bound
+    ]
+
+
+def _apply_projects(request: Request, machine_id: str, project_ids: list[str], rebind: bool) -> list[str]:
+    """把机器的项目绑定改成 ``project_ids``（去重、校验存在性、处理「一项目一机器」）。
+
+    - 编号在项目列表里不存在 → 400，并指出是哪些编号（绝不静默建绑不上的记录）。
+    - 编号已经绑在**别的**机器上 → 未显式 ``rebind`` 时 409，把冲突列出来让页面确认；
+      ``rebind=True`` 时从旧机器摘掉再绑到这台（不会静默覆盖）。
+    """
+    store = _machines(request)
+    wanted: list[str] = []
+    for pid in project_ids:
+        pid = (pid or "").strip()
+        if pid and pid not in wanted:
+            wanted.append(pid)
+    cache = getattr(request.app.state, "cache", None)
+    known = {p.project_id for p in (cache.list_projects() if cache else [])}
+    unknown = [pid for pid in wanted if pid not in known]
+    if unknown:
+        raise HTTPException(
+            status_code=400,
+            detail={"message": "项目编号不存在", "unknown_projects": unknown},
+        )
+    bindings = store.all_bindings()
+    # all_bindings 是 machine→projects，这里要 project→machines，自己反查一遍。
+    project_to_machines: dict[str, list[str]] = {}
+    for machine, projects in bindings.items():
+        for pid in projects:
+            project_to_machines.setdefault(pid, []).append(machine)
+    conflicts = [
+        {"project_id": pid, "current_machine_id": other}
+        for pid in wanted
+        for other in project_to_machines.get(pid, [])
+        if other != machine_id
+    ]
+    if conflicts and not rebind:
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "message": "这些项目已经绑在别的机器上",
+                "conflicts": conflicts,
+                "hint": "确认改绑后，旧机器将不再关联这些项目",
+            },
+        )
+    for pid in wanted:
+        for other in project_to_machines.get(pid, []):
+            if other != machine_id:
+                store.unbind(other, pid)
+    current = set(store.projects_of(machine_id))
+    for pid in current - set(wanted):
+        store.unbind(machine_id, pid)
+    for pid in wanted:
+        store.bind(machine_id, pid)
+    return wanted
+
+
 @router.get("/machines")
 def list_machines(request: Request):
     _identity(request)
     store = _machines(request)
     occupancy = _occupancy_map(request)
     bindings = store.all_bindings()
-    return {
-        "machines": [
-            _view(m, occupancy.get(m["machine_id"], {"occupied": False, "projects": [], "reasons": {}}),
-                  bindings.get(m["machine_id"], []))
-            for m in store.list_machines()
-        ]
-    }
+    machines = []
+    for m in store.list_machines():
+        view = _view(
+            m,
+            occupancy.get(m["machine_id"], {"occupied": False, "projects": [], "reasons": {}}),
+            bindings.get(m["machine_id"], []),
+        )
+        view["project_details"] = _project_details(request, m["machine_id"])
+        machines.append(view)
+    return {"machines": machines}
 
 
 @router.post("/machines/parse")
@@ -183,6 +259,9 @@ async def create_machine(request: Request):
         raise HTTPException(status_code=400, detail="share_url is required")
     if not body.password.strip():
         raise HTTPException(status_code=400, detail="password is required")
+    # 先校验/处理项目绑定（编号不存在、已被别的机器占用都要先报错），再建机器。
+    if body.project_ids:
+        _validate_projects_only(request, body.project_ids, body.rebind)
     machine = _machines(request).create(
         provider=provider,
         share_url=body.share_url.strip(),
@@ -191,17 +270,72 @@ async def create_machine(request: Request):
         note=(body.note or "").strip() or None,
         expires_at=body.expires_at,
     )
-    return _view(machine, {"occupied": False, "projects": [], "reasons": {}}, [])
+    if body.project_ids:
+        _apply_projects(request, machine["machine_id"], body.project_ids, body.rebind)
+    return _view(
+        machine,
+        {"occupied": False, "projects": [], "reasons": {}},
+        _machines(request).projects_of(machine["machine_id"]),
+    )
+
+
+def _validate_projects_only(request: Request, project_ids: list[str], rebind: bool) -> None:
+    """建机器之前先把项目编号校验一遍（存在性 + 是否已绑别的机器）。"""
+    store = _machines(request)
+    wanted: list[str] = []
+    for pid in project_ids:
+        pid = (pid or "").strip()
+        if pid and pid not in wanted:
+            wanted.append(pid)
+    cache = getattr(request.app.state, "cache", None)
+    known = {p.project_id for p in (cache.list_projects() if cache else [])}
+    unknown = [pid for pid in wanted if pid not in known]
+    if unknown:
+        raise HTTPException(
+            status_code=400, detail={"message": "项目编号不存在", "unknown_projects": unknown}
+        )
+    project_to_machines: dict[str, list[str]] = {}
+    for machine, projects in store.all_bindings().items():
+        for pid in projects:
+            project_to_machines.setdefault(pid, []).append(machine)
+    conflicts = [
+        {"project_id": pid, "current_machine_id": other}
+        for pid in wanted
+        for other in project_to_machines.get(pid, [])
+    ]
+    if conflicts and not rebind:
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "message": "这些项目已经绑在别的机器上",
+                "conflicts": conflicts,
+                "hint": "确认改绑后，旧机器将不再关联这些项目",
+            },
+        )
+
+
+@router.put("/machines/{machine_id}/projects")
+async def set_machine_projects(request: Request, machine_id: str):
+    """编辑机器关联的项目（整表覆盖：增、删都在这里做）。"""
+    _identity(request)
+    body = await _json_body(request, ProjectsBody)
+    if _machines(request).get(machine_id) is None:
+        raise HTTPException(status_code=404, detail="machine not found")
+    wanted = _apply_projects(request, machine_id, body.project_ids, body.rebind)
+    return {"ok": True, "machine_id": machine_id, "projects": wanted,
+            "details": _project_details(request, machine_id)}
 
 
 @router.post("/machines/{machine_id}/bind")
 async def bind_machine(request: Request, machine_id: str):
+    """给机器**加**一个项目（保留已有绑定）；一项目一机器，已绑别处要显式确认改绑。"""
     _identity(request)
     body = await _json_body(request, BindBody)
     store = _machines(request)
     if store.get(machine_id) is None:
         raise HTTPException(status_code=404, detail="machine not found")
-    store.bind(machine_id, body.project_id.strip())
+    wanted = list(dict.fromkeys(store.projects_of(machine_id) + [body.project_id.strip()]))
+    _apply_projects(request, machine_id, wanted, body.rebind)
     return {"ok": True, "projects": store.projects_of(machine_id)}
 
 

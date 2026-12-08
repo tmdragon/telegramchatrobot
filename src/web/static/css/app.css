@@ -1566,3 +1566,27 @@ a.chip:hover {
 .vps-bind__row { display: flex; align-items: center; gap: var(--s-2); flex-wrap: wrap; }
 .vps-bind__row select { min-width: 260px; padding: 4px 8px; font: inherit; font-size: 13px; }
 #vps-bind-message:not(:empty) { margin-top: var(--s-2); font-size: 13px; color: var(--c-text-muted); }
+/* 关联项目：每项目一个 chip（占用=琥珀，空闲=绿），行内编辑面板 */
+.vps-projects-cell { min-width: 260px; }
+.vps-projects-view { display: flex; flex-wrap: wrap; gap: 4px; margin-bottom: 4px; }
+.vps-chip {
+  display: inline-block;
+  padding: 1px 6px;
+  font-size: 12px;
+  border: 1px solid var(--c-border);
+  border-radius: 999px;
+  background: var(--c-surface-2);
+}
+.vps-chip--busy { background: var(--c-warning-soft); border-color: var(--c-warning); color: var(--c-warning); }
+.vps-chip--free { background: var(--c-success-soft); border-color: var(--c-success); color: var(--c-success); }
+.vps-projects-edit { display: flex; gap: 4px; align-items: center; flex-wrap: wrap; margin-bottom: 4px; }
+.vps-projects-input { min-width: 220px; padding: 3px 6px; font: inherit; font-size: 12px; border: 1px solid var(--c-border); border-radius: var(--r-sm); }
+.vps-projects-open, .vps-projects-save, .vps-projects-cancel {
+  padding: 2px 8px; font-size: 12px; background: var(--c-surface-2);
+  border: 1px solid var(--c-border); border-radius: var(--r-sm); cursor: pointer;
+}
+.vps-projects-save { background: var(--c-primary); border-color: var(--c-primary); color: var(--c-surface); }
+/* hidden 属性必须能压过上面的 display:flex / display:inline-block，否则编辑面板会一直显示 */
+.vps-projects-view[hidden],
+.vps-projects-edit[hidden],
+.vps-projects-open[hidden] { display: none !important; }

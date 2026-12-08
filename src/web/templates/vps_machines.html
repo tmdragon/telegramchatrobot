@@ -28,6 +28,11 @@
         <input type="text" id="vps-password" required>
       </div>
       <div class="vps-form-row">
+        <label class="vps-label" for="vps-projects">关联项目</label>
+        <input type="text" id="vps-projects" placeholder="完整项目编号，多个用逗号或空格分隔，如 MD-0853, K1-242">
+        <span class="vps-muted">一台机器可绑多个项目；一个项目只能绑一台机器</span>
+      </div>
+      <div class="vps-form-row">
         <label class="vps-label" for="vps-note">备注</label>
         <input type="text" id="vps-note" placeholder="选填">
         <button type="submit">添加机器</button>
@@ -76,22 +81,68 @@
       const occupied = m.occupied
         ? `<span class="vps-occupied">占用中：${esc(m.occupying_projects.join('、'))}</span>`
         : '<span class="vps-idle">空闲</span>';
-      const projects = m.projects.length ? esc(m.projects.join('、')) : '<span class="vps-muted">未绑定</span>';
+      const details = (m.project_details || []).map((d) => {
+        const cls = d.occupied ? 'vps-chip vps-chip--busy' : 'vps-chip vps-chip--free';
+        const tail = d.occupied ? `占用（${esc(d.reason)}）` : '空闲';
+        return `<span class="${cls}" title="${esc(d.reason || '无在审包')}">${esc(d.project_id)} · ${esc(d.status_label)} · ${tail}</span>`;
+      }).join(' ');
+      const projects = details || '<span class="vps-muted">未绑定</span>';
       const password = m.has_password
         ? `<button type="button" class="vps-reveal-btn" data-reveal="${esc(m.machine_id)}">${esc(m.password_masked)}</button>`
         : '<span class="vps-muted">—</span>';
-      return `<tr>
+      return `<tr data-machine-row="${esc(m.machine_id)}">
         <td class="vps-id">${esc(m.machine_id)}</td>
         <td>${esc(m.provider_label)}</td>
         <td>${esc(m.external_no) || '<span class="vps-muted">—</span>'}</td>
         <td class="vps-url"><a href="${esc(m.share_url)}" target="_blank" rel="noreferrer noopener">${esc(m.share_url)}</a></td>
         <td>${password}</td>
-        <td>${projects}</td>
+        <td class="vps-projects-cell">
+          <div class="vps-projects-view" data-projects-view="${esc(m.machine_id)}">${projects}</div>
+          <div class="vps-projects-edit" data-projects-edit="${esc(m.machine_id)}" hidden>
+            <input type="text" class="vps-projects-input" data-projects-input="${esc(m.machine_id)}"
+                   value="${esc(m.projects.join(', '))}" placeholder="完整项目编号，多个用逗号分隔">
+            <button type="button" class="vps-projects-save" data-projects-save="${esc(m.machine_id)}">保存</button>
+            <button type="button" class="vps-projects-cancel" data-projects-cancel="${esc(m.machine_id)}">取消</button>
+          </div>
+          <button type="button" class="vps-projects-open" data-projects-open="${esc(m.machine_id)}">编辑项目</button>
+        </td>
         <td>${occupied}</td>
         <td>${esc(m.note) || '<span class="vps-muted">—</span>'}</td>
         <td><button type="button" class="vps-del-btn" data-del="${esc(m.machine_id)}" data-occupied="${m.occupied}">删除</button></td>
       </tr>`;
     }).join('');
+  }
+
+  function parseProjectIds(text) {
+    return (text || '')
+      .split(/[\s,，、;；]+/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+  }
+
+  async function submitProjects(machineId, projectIds, rebind) {
+    const response = await fetch(`/api/vps/machines/${encodeURIComponent(machineId)}/projects`, {
+      method: 'PUT', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ project_ids: projectIds, rebind }),
+    });
+    const data = await response.json();
+    if (response.status === 400 && data.detail && data.detail.unknown_projects) {
+      listMsg.textContent = `项目编号不存在：${data.detail.unknown_projects.join('、')}（没有保存）`;
+      return false;
+    }
+    if (response.status === 409 && data.detail && data.detail.conflicts) {
+      const lines = data.detail.conflicts
+        .map((c) => `${c.project_id} 已绑在 ${c.current_machine_id}`).join('；');
+      if (!window.confirm(`${lines}。\n\n确认改绑到 ${machineId}？改绑后旧机器不再关联这些项目。`)) {
+        listMsg.textContent = '已取消，未改动绑定。';
+        return false;
+      }
+      return submitProjects(machineId, projectIds, true);
+    }
+    if (!response.ok) { listMsg.textContent = (data.detail && data.detail.message) || data.detail || '保存失败'; return false; }
+    listMsg.textContent = `${machineId} 的关联项目已更新。`;
+    await loadMachines();
+    return true;
   }
 
   document.getElementById('vps-import-btn').addEventListener('click', async () => {
@@ -129,23 +180,64 @@
       share_url: document.getElementById('vps-share-url').value,
       password: document.getElementById('vps-password').value,
       note: document.getElementById('vps-note').value,
+      project_ids: parseProjectIds(document.getElementById('vps-projects').value),
+      rebind: false,
     };
-    const response = await fetch('/api/vps/machines', {
+    const post = (rebind) => fetch('/api/vps/machines', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(body),
+      body: JSON.stringify({ ...body, rebind }),
     });
-    const data = await response.json();
-    if (!response.ok) {
-      msg.textContent = data.detail || '添加失败';
+    let response = await post(false);
+    let data = await response.json();
+    if (response.status === 400 && data.detail && data.detail.unknown_projects) {
+      msg.textContent = `项目编号不存在：${data.detail.unknown_projects.join('、')}（机器没有创建）`;
       return;
     }
-    msg.textContent = `已添加 ${data.machine_id}。`;
+    if (response.status === 409 && data.detail && data.detail.conflicts) {
+      const lines = data.detail.conflicts.map((c) => `${c.project_id} 已绑在 ${c.current_machine_id}`).join('；');
+      if (!window.confirm(`${lines}。\n\n确认改绑到这台新机器？改绑后旧机器不再关联这些项目。`)) {
+        msg.textContent = '已取消，机器没有创建。';
+        return;
+      }
+      response = await post(true);
+      data = await response.json();
+    }
+    if (!response.ok) {
+      msg.textContent = (data.detail && data.detail.message) || data.detail || '添加失败';
+      return;
+    }
+    msg.textContent = `已添加 ${data.machine_id}${data.projects && data.projects.length ? '，关联项目：' + data.projects.join('、') : ''}。`;
     document.getElementById('vps-share-text').value = '';
     event.target.reset();
     await loadMachines();
   });
 
   tbody.addEventListener('click', async (event) => {
+    const open = event.target.closest('[data-projects-open]');
+    if (open) {
+      const id = open.dataset.projectsOpen;
+      document.querySelector(`[data-projects-view="${id}"]`).hidden = true;
+      document.querySelector(`[data-projects-edit="${id}"]`).hidden = false;
+      open.hidden = true;
+      return;
+    }
+    const cancel = event.target.closest('[data-projects-cancel]');
+    if (cancel) {
+      const id = cancel.dataset.projectsCancel;
+      document.querySelector(`[data-projects-view="${id}"]`).hidden = false;
+      document.querySelector(`[data-projects-edit="${id}"]`).hidden = true;
+      document.querySelector(`[data-projects-open="${id}"]`).hidden = false;
+      return;
+    }
+    const save = event.target.closest('[data-projects-save]');
+    if (save) {
+      const id = save.dataset.projectsSave;
+      const input = document.querySelector(`[data-projects-input="${id}"]`);
+      save.disabled = true;
+      await submitProjects(id, parseProjectIds(input.value), false);
+      save.disabled = false;
+      return;
+    }
     const reveal = event.target.closest('[data-reveal]');
     if (reveal) {
       const response = await fetch(`/api/vps/machines/${reveal.dataset.reveal}/password`);
