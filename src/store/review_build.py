@@ -138,3 +138,9 @@ class ReviewBuildStore:
             )
             conn.commit()
         return build
+
+    def delete(self, task_id: str) -> None:
+        """丢掉一条构建记录（用户点「重试」时用：下一次要重新向对方发起构建）。"""
+        with self._conn() as conn:
+            conn.execute("DELETE FROM review_build WHERE task_id = ?", (task_id,))
+            conn.commit()

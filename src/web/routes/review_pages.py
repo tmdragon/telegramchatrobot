@@ -139,9 +139,14 @@ def review_workflow_page(request: Request):
         for task in tasks[:5]
     ]
     # 进度卡片：第一屏就能看到「进行到哪一步 / 哪些完成 / 哪些等人工」。
-    progress = [
-        build_progress(item["task"], item["steps"]) for item in details
-    ]
+    retry_store = getattr(app.state, "review_retry_store", None)
+    progress = []
+    for item in details:
+        view = build_progress(item["task"], item["steps"])
+        view["retry_pending"] = bool(
+            retry_store is not None and retry_store.get(item["task"].task_id) is not None
+        )
+        progress.append(view)
     return app.state.templates.TemplateResponse(
         request=request,
         name="review_workflow.html",

@@ -54,14 +54,19 @@ class BuildFlow:
 
     # ---------- 发起 ----------
 
-    async def start(self, task: ReviewTask, by_key: dict[str, ReviewStep]) -> None:
+    async def start(
+        self, task: ReviewTask, by_key: dict[str, ReviewStep], *, retry: bool = False
+    ) -> None:
         """发起（或复用）一次构建，把步骤与任务挂到 ``awaiting_build``。
 
         失败时把构建步骤落 failed 并抛 :class:`BuildError`，由 worker 把任务落 failed。
+        ``retry=True`` 表示用户点了「重试」：丢掉上次的构建记录，重新向对方发起。
         """
         step = self._begin(by_key, BUILD_STEP_KEY)
         try:
-            row = await self._builds.ensure_build(task_id=task.task_id, appid=task.project_id)
+            row = await self._builds.ensure_build(
+                task_id=task.task_id, appid=task.project_id, retry=retry
+            )
         except BuildError as exc:
             message = self._scrub(str(exc))
             self._workflow.update_step(step.step_id, "failed", ACTOR, error=message)

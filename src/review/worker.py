@@ -41,6 +41,11 @@ class WorkerError(Exception):
     """worker 侧的失败。**消息里不许带分享链接、key、访问密码、带签名的下载链接。**"""
 
 
+def _is_done(step: ReviewStep) -> bool:
+    """步骤是否已经走完（成功或明确跳过）——重试时这些步骤不再重跑。"""
+    return step.status in ("succeeded", "skipped")
+
+
 def _scrub(text: str, *secrets: str) -> str:
     """把 URL 和已知凭据从错误信息里抹掉，再截断。"""
     cleaned = _URL_RE.sub("<url>", str(text))
@@ -61,6 +66,7 @@ class ReviewWorker:
         report_secret: str,
         registry: ReportRegistry,
         builds: BuildCoordinator | None = None,
+        retries=None,
         artifact_type: str = "aab",
         desktop_factory: Callable[[str, str], Any] | None = None,
         on_start_review: Callable[[str], Any] | None = None,
@@ -72,6 +78,8 @@ class ReviewWorker:
         self._secret = report_secret or ""
         self._artifact_type = artifact_type
         self._desktop_factory = desktop_factory or self._default_desktop
+        # 「用户点了重试」的请求记录；None = 没接，重试功能不可用（失败任务不会被自动重试）。
+        self._retries = retries
         # 「开始提审」的钩子：把项目状态写回表格（写「复审中」）。失败不连累任务。
         self._on_start_review = on_start_review
         self._lock = asyncio.Lock()
@@ -100,9 +108,13 @@ class ReviewWorker:
     # ---------- 领取 ----------
 
     def _pick_task(self) -> ReviewTask | None:
-        """挑一条排队中的任务：``waiting_human`` 且零步骤，且同项目没有任务正在跑。
+        """挑一条要跑的任务：新建排队的，或用户点了「重试」的。
 
-        「正在跑」按 :data:`REVIEW_TASK_IN_FLIGHT_STATUSES` 判（running / awaiting_build /
+        - 新建排队：``waiting_human`` 且零步骤；
+        - 重试：任务状态仍是 ``failed``，但 ``review_retry`` 里有它的重试请求。
+
+        两种都要求同项目**没有别的任务正在跑**（按
+        :data:`REVIEW_TASK_IN_FLIGHT_STATUSES` 判：running / awaiting_build /
         awaiting_approval / preparing）。历史任务（已停在 waiting_human 等人工上传、
         或 failed / cancelled）**不挡路** —— 否则一个项目跑过一次之后就再也建不了新任务。
         防重复靠两头：创建时幂等（同项目已有排队任务就复用）+ 这里不让同项目并发跑。
@@ -114,12 +126,20 @@ class ReviewWorker:
             for task in tasks
             if task.status in REVIEW_TASK_IN_FLIGHT_STATUSES
         }
+        retry_ids = set(self._retries.list_pending()) if self._retries is not None else set()
         fresh = [
             task
             for task in tasks
             if task.status == "waiting_human" and not store.list_review_steps(task.task_id)
         ]
-        candidates = [t for t in fresh if t.project_id not in in_flight]
+        retrying = [task for task in tasks if task.task_id in retry_ids and task.status == "failed"]
+        candidates = [
+            task
+            for task in fresh + retrying
+            # 自己不算「同项目别的任务在跑」——重试任务本身是 failed，不在 in_flight 里；
+            # 但同一个项目若另有任务在跑，就先等它。
+            if task.project_id not in in_flight
+        ]
         if not candidates:
             return None
         candidates.sort(key=lambda t: t.created_at)
@@ -139,6 +159,17 @@ class ReviewWorker:
             task = self._pick_task()
             if task is None:
                 return False
+            is_retry = (
+                self._retries is not None
+                and task.status == "failed"
+                and self._retries.get(task.task_id) is not None
+            )
+            if is_retry:
+                # 请求只消费一次：先清掉再跑，失败也不会被反复重试。
+                self._retries.clear(task.task_id)
+                log.info("review-worker: 重试任务 %s（项目 %s）", task.task_id, task.project_id)
+                await self._resume_task(task)
+                return True
             log.info("review-worker: 领取任务 %s（项目 %s）", task.task_id, task.project_id)
             # 领取即「开始提审」：把项目状态写回表格。放在 plan_steps 之前——
             # 万一进程在这之后崩了，任务还没有步骤，下一轮会被重新领取，状态也就补上了。
@@ -190,6 +221,79 @@ class ReviewWorker:
             return
 
         self._park_for_human(task_id, by_key)
+
+    async def _resume_task(self, task: ReviewTask) -> None:
+        """用户点了「重试」：从失败那一步接着跑，**已完成的步骤不重跑**。
+
+        与新建任务的关键差别：步骤已经存在（状态各异），所以每一段都先看自己要不要跑；
+        ``resolve_inputs`` 只需重新解析 VPS 信息（读项目表，无副作用），下载链接按需现取。
+        """
+        task_id = task.task_id
+        steps = self._workflow.plan_steps(task_id, list(STEP_KEYS), ACTOR)
+        by_key = {step.step_key: step for step in steps}
+
+        try:
+            self._workflow.transition_task(task_id, "running", ACTOR)
+        except Exception as exc:  # noqa: BLE001
+            log.warning("review-worker: 重试任务 %s 进不了 running：%s", task_id, _scrub(str(exc)))
+            return
+
+        current: ReviewStep | None = None
+        try:
+            access = self._resolve_access(task)
+            link: dict | None = None
+            if not _is_done(by_key["resolve_inputs"]):
+                current = self._begin(by_key, "resolve_inputs")
+                access, link = await self._resolve_inputs(task)
+                self._finish(current, "succeeded")
+                current = None
+            elif self._needs_link(by_key):
+                # 后续步骤要用权威链接：现取（拿不到 = 现在还是没有 AAB → 走构建）。
+                link = await self._fetch_link(task)
+
+            if not _is_done(by_key[BUILD_STEP_KEY]):
+                if link is None:
+                    if self._build_flow is None:
+                        raise WorkerError("拿不到 AAB 下载链接，且没有配置构建流程")
+                    current = self._begin(by_key, BUILD_STEP_KEY)
+                    current = None
+                    await self._build_flow.start(task, by_key, retry=True)
+                    return
+                self._skip_build_step(by_key)
+
+            await self._drive_download(task_id, by_key, access, link or {})
+        except Exception as exc:  # noqa: BLE001
+            message = _scrub(str(exc))
+            log.warning("review-worker: 重试任务 %s 失败：%s", task_id, message)
+            if current is not None:
+                self._finish(current, "failed", error=message)
+            self._fail_task(task_id, message)
+            return
+
+        self._park_for_human(task_id, by_key)
+
+    @staticmethod
+    def _needs_link(by_key: dict[str, ReviewStep]) -> bool:
+        """下载/校验这几步里还有没完成的 → 需要权威下载链接。"""
+        return any(
+            not _is_done(by_key[key])
+            for key in ("open_remote_desktop", "download_aab_on_vps", "verify_sha256")
+        )
+
+    async def _fetch_link(self, task: ReviewTask) -> dict | None:
+        """现取 gp-packer 的权威下载链接；404（没有 AAB）返回 None。"""
+        if self._gp_packer is None:
+            raise WorkerError("gp-packer 没配置，拿不到下载链接")
+        try:
+            link = await self._gp_packer.get_public_link(
+                task.project_id, type_=self._artifact_type
+            )
+        except GpPackerNotFound:
+            return None
+        for key in ("url", "filename", "size", "sha256"):
+            if not link.get(key):
+                raise WorkerError(f"下载链接缺少 {key}")
+        return link
 
     # ---------- 步骤状态 ----------
 
@@ -291,26 +395,45 @@ class ReviewWorker:
     async def _drive_download(
         self, task_id: str, by_key: dict[str, ReviewStep], access, link: dict
     ) -> None:
-        """开远程桌面 → 下载 AAB → 校验；失败时把当前步骤落 failed 再抛。"""
+        """开远程桌面 → 下载 AAB → 校验；失败时把当前步骤落 failed 再抛。
+
+        重试时可能只差最后几步：已 ``succeeded`` / ``skipped`` 的阶段不再重跑，
+        也不改它们的状态（步骤终点态不能回退）。远程桌面会话仍然要重新开一个——
+        上一次的会话早就随进程/上下文结束了，没有它没法在 VPS 上敲命令。
+        """
+        need_open = not _is_done(by_key["open_remote_desktop"])
+        need_download = not _is_done(by_key["download_aab_on_vps"])
+        need_verify = not _is_done(by_key["verify_sha256"])
+        if not (need_open or need_download or need_verify):
+            return
+
         current: ReviewStep | None = None
         try:
-            current = self._begin(by_key, "open_remote_desktop")
             desktop = self._desktop_factory(access.url, access.password)
             async with desktop:
                 await desktop.open()
-                self._finish(current, "succeeded")
-                current = None
+                if need_open:
+                    current = self._begin(by_key, "open_remote_desktop")
+                    self._finish(current, "succeeded")
+                    current = None
 
-                current = self._begin(by_key, "download_aab_on_vps")
-                await self._vps.ensure_clean_input(desktop, task_id)
-                payload = await self._vps.download_and_report(desktop, task_id, link)
-                self._finish(current, "succeeded")
-                current = None
+                payload = None
+                if need_download or need_verify:
+                    # 校验要拿 VPS 回传的 size/sha256：下载步骤虽然已经成功过，
+                    # 也得让 VPS 再下载一次（步骤状态保持不变，只是不再重标记）。
+                    if need_download:
+                        current = self._begin(by_key, "download_aab_on_vps")
+                    await self._vps.ensure_clean_input(desktop, task_id)
+                    payload = await self._vps.download_and_report(desktop, task_id, link)
+                    if current is not None:
+                        self._finish(current, "succeeded")
+                        current = None
 
-                current = self._begin(by_key, "verify_sha256")
-                self._vps.verify(payload, link)
-                self._finish(current, "succeeded")
-                current = None
+                if need_verify:
+                    current = self._begin(by_key, "verify_sha256")
+                    self._vps.verify(payload, link)
+                    self._finish(current, "succeeded")
+                    current = None
         except Exception as exc:  # noqa: BLE001
             message = _scrub(str(exc), access.password, str(link.get("url") or ""))
             log.warning("review-worker: 任务 %s 下载校验失败：%s", task_id, message)

@@ -199,6 +199,27 @@ def get_task(request: Request, task_id: str):
     return _task_json(task)
 
 
+@router.post("/tasks/{task_id}/retry")
+async def retry_task(request: Request, task_id: str):
+    """从失败那一步重试：保留已完成的步骤，只把没完成的步骤拨回可继续执行的状态。
+
+    只对 ``failed`` 任务有效；重试请求落库，由 worker 领取后接着跑。
+    **不会自动重试** —— 只有人点了才重试（失败原因可能是对方缺授权，自动重试只会反复刷 403）。
+    """
+    actor, actor_id = _identity(request)
+    workflow = _workflow(request)
+    retries = getattr(request.app.state, "review_retry_store", None)
+    if retries is None:
+        raise HTTPException(status_code=503, detail="retry store not configured")
+    try:
+        reset = workflow.reset_failed_steps(task_id, actor, actor_id, _request_id(request))
+    except ReviewWorkflowError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail)
+    retries.request(task_id, actor_id or actor)
+    return {"ok": True, "task_id": task_id, "retry_from": reset[0] if reset else None,
+            "reset_steps": reset}
+
+
 # ---------- 发布任务（幂等） ----------
 
 @router.post("/publish/tasks")

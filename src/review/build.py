@@ -66,8 +66,16 @@ class BuildCoordinator:
 
     # ---------- 发起 ----------
 
-    async def ensure_build(self, *, task_id: str, appid: str) -> ReviewBuild:
-        """确保这个任务有一条构建记录；已有就直接复用（**不重复发起**）。"""
+    async def ensure_build(
+        self, *, task_id: str, appid: str, retry: bool = False
+    ) -> ReviewBuild:
+        """确保这个任务有一条构建记录；已有就直接复用（**不重复发起**）。
+
+        ``retry=True``（用户点了「重试」）时先丢掉旧记录：上次可能是 403 被拒、
+        或构建超时，旧记录留着只会让这次重试又走回老路。
+        """
+        if retry:
+            self.store.delete(task_id)
         existing = self.store.get(task_id)
         if existing is not None:
             return existing

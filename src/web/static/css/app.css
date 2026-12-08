@@ -1504,3 +1504,23 @@ a.chip:hover {
 .review-step--failed .review-step__state { color: var(--c-danger); font-weight: 600; }
 
 .review-step--skipped { opacity: 0.6; }
+/* 失败卡片的重试入口：按钮 + 一句说明，不抢进度条的视觉重心。 */
+.review-card__actions {
+  display: flex;
+  align-items: center;
+  gap: var(--s-2);
+  flex-wrap: wrap;
+  margin: 0 0 var(--s-3);
+}
+.review-retry-btn {
+  padding: 4px 12px;
+  font-size: 13px;
+  color: var(--c-surface);
+  background: var(--c-primary);
+  border: 1px solid var(--c-primary);
+  border-radius: var(--r-sm);
+  cursor: pointer;
+}
+.review-retry-btn:disabled { opacity: 0.6; cursor: wait; }
+.review-retry-hint { font-size: 12px; color: var(--c-text-subtle); }
+.review-retry-note { font-size: 12px; color: var(--c-warning); }

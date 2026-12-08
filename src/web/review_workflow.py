@@ -196,6 +196,43 @@ class ReviewWorkflow:
 
     # ---------- 步骤 ----------
 
+    def reset_failed_steps(
+        self,
+        task_id: str,
+        actor: str,
+        actor_id: str | None = None,
+        request_id: str | None = None,
+    ) -> list[str]:
+        """把任务里所有「没完成」的步骤拨回可继续执行的状态，返回被重置的 step_key。
+
+        只允许对 ``failed`` 任务调用。已 ``succeeded`` / ``skipped`` 的步骤**不动**
+        （它们是终点态，不能也不该回退）—— 重试因此是「从失败那一步接着跑」，
+        不会重跑已经完成的步骤。
+
+        Raises:
+            ReviewWorkflowError: 任务不是 failed / 没有未完成步骤 / 还有步骤在 running。
+        """
+        task = self.store.get_review_task(task_id)
+        if task is None:
+            raise ReviewWorkflowError(404, "task not found")
+        if task.status != "failed":
+            raise ReviewWorkflowError(409, f"only failed tasks can be retried (task is {task.status})")
+        steps = sorted(self.store.list_review_steps(task_id), key=lambda s: (s.seq, s.step_id))
+        incomplete = [s for s in steps if s.status not in ("succeeded", "skipped")]
+        if not incomplete:
+            raise ReviewWorkflowError(409, "task has no incomplete step to retry")
+        running = [s.step_key for s in incomplete if s.status == "running"]
+        if running:
+            raise ReviewWorkflowError(409, f"step still running: {', '.join(running)}")
+        reset: list[str] = []
+        for step in incomplete:
+            if step.status == "pending":
+                continue  # 本来就是待执行，不用动
+            # failed / awaiting_build / awaiting_approval / blocked_human → ready 都合法
+            self.update_step(step.step_id, "ready", actor, actor_id, request_id=request_id)
+            reset.append(step.step_key)
+        return reset
+
     def fill_artifact(
         self,
         task_id: str,

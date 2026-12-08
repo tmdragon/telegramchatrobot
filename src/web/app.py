@@ -201,6 +201,18 @@ def create_app(
             review_build_store = None
     app.state.review_build_store = review_build_store
 
+    # 「从失败步骤重试」的请求记录：页面按钮 + 接口写它，worker 读它。
+    review_retry_store = None
+    if db_path is not None:
+        try:
+            from src.store.review_retry import ReviewRetryStore
+
+            review_retry_store = ReviewRetryStore(db_path)
+            review_retry_store.init_schema()
+        except Exception:
+            review_retry_store = None
+    app.state.review_retry_store = review_retry_store
+
     # Jinja2 环境（autoescape 默认 on：.html/.xml/.htm；这里强制 on 更稳）
     templates = Jinja2Templates(directory=TEMPLATES_DIR)
     templates.env.autoescape = True
