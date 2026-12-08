@@ -210,29 +210,40 @@ EXPIRED_CELL = (
 )
 
 
-def test_project_page_shows_an_expired_badge_without_the_value():
+def test_project_page_row_follows_binding_not_the_sheet_cell():
+    """2026-12-08 起这一行按**机器绑定**呈现：表格那一格只读，不再决定显示内容。
+
+    表格里那格即使写着过期链接，页面也不再显示它的徽章（否则会和绑定矛盾）；
+    那格本身的状态仍然可以从 /vps-access 接口拿到（见下一个用例）。
+    """
     client, cache, _ = _app()
     cache.replace([_project(EXPIRED_CELL)])
 
     page = client.get("/project/PRJ-001")
 
     assert page.status_code == 200
-    assert "已过期" in page.text
-    assert "expiry-badge--expired" in page.text
-    # 徽章只回状态与文案：链接、key、密码、到期时刻都不进 DOM。
+    assert "未分配" in page.text          # 没绑机器 → 明确写未分配
+    assert "已过期" not in page.text       # 不再显示表格那一格的过期徽章
+    assert "expiry-badge--expired" not in page.text
+    # 凭据不进 DOM。
     assert "SECRET" not in page.text
     assert "2000-01-01" not in page.text
 
 
-def test_project_page_marks_an_incomplete_cell_instead_of_pretending_it_is_usable():
-    """SECRET 里没有「访问密码」标签：徽章要说"不完整"，不能显示成还能用。"""
+def test_incomplete_cell_status_still_available_via_vps_access_endpoint():
+    """表格那一格不完整时，页面行不再显示它（改按绑定呈现），但接口仍如实报告。"""
     client, cache, _ = _app()
     cache.replace([_project()])
 
     page = client.get("/project/PRJ-001")
-
-    assert "vps_info 不完整" in page.text
+    assert "vps_info 不完整" not in page.text
+    assert "未分配" in page.text
     assert "SECRET" not in page.text
+
+    response = client.get(f"/api/projects/PRJ-001/fields/{VPS_FIELD_ID}/vps-access")
+    assert response.status_code == 200
+    assert response.json()["state"] == "invalid"
+    assert "SECRET" not in response.text
 
 
 def test_vps_access_endpoint_returns_status_only():

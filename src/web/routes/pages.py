@@ -178,16 +178,26 @@ async def project_detail(request: Request, project_id: str):
     machine_store = getattr(app.state, "vps_machine_store", None)
     vps_machines = []
     bound_machine_ids: list[str] = []
+    bound_machines: list[dict] = []
     if machine_store is not None:
+        from src.web.vps_expiry import expiry_state
         from src.web.vps_share_link import PROVIDER_LABELS
 
+        def _label(m: dict) -> str:
+            text = f"{m['machine_id']} · {PROVIDER_LABELS.get(m['provider'], m['provider'])}"
+            return f"{text} · {m['external_no']}" if m["external_no"] else text
+
         for m in machine_store.list_machines():
-            vps_machines.append({
+            vps_machines.append({"machine_id": m["machine_id"], "label": _label(m)})
+        # 每次请求都现查绑定（SQLite，无缓存）——表格里那一格只读、不再作为呈现依据。
+        for m in machine_store.machines_of_project(project_id):
+            bound_machine_ids.append(m["machine_id"])
+            bound_machines.append({
                 "machine_id": m["machine_id"],
-                "label": f"{m['machine_id']} · {PROVIDER_LABELS.get(m['provider'], m['provider'])}"
-                         + (f" · {m['external_no']}" if m["external_no"] else ""),
+                "label": _label(m),
+                "expires_at": m.get("expires_at"),
+                "expiry": expiry_state(m.get("expires_at")),
             })
-        bound_machine_ids = [m["machine_id"] for m in machine_store.machines_of_project(project_id)]
 
     return templates.TemplateResponse(
         request=request, name="project_detail.html",
@@ -200,6 +210,7 @@ async def project_detail(request: Request, project_id: str):
             "gp_hash": gp_hash,
             "vps_machines": vps_machines,
             "bound_machine_ids": bound_machine_ids,
+            "bound_machines": bound_machines,
             "errors": [],
         },
     )
