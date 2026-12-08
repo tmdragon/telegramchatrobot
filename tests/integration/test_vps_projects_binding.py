@@ -192,6 +192,6 @@ def test_page_has_project_input_and_row_edit_entry(env):
     assert "一个项目只能绑一台机器" in text
     assert "data-projects-open=" in text      # 行内编辑入口由 JS 按行渲染
     assert "编辑项目" in text
-    assert "data-projects-input" in text
+    assert "data-picker-input" in text      # 搜索选择器的输入框
     assert "发给 Agent" not in text
     assert "交由人工处理" not in text

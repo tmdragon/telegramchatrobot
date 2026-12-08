@@ -383,6 +383,11 @@ class ReviewWorker:
 
         machine = self._machines.get(task.vps_id) if self._machines is not None else None
         if machine is not None and machine["enabled"] and not machine["deleted"]:
+            # 分享链接明确过期就别去唤醒 VPS（建任务时已经拦过一次，重试/续跑同样要拦）。
+            from src.web.vps_expiry import is_expired
+
+            if is_expired(machine.get("expires_at")):
+                raise WorkerError("机器的分享链接已过期，请到 VPS 管理里更新链接")
             return VpsAccess(url=machine["share_url"], password=machine["password"])
 
         project = self._cache.get(task.project_id)

@@ -131,7 +131,7 @@ class VpsMachineStore:
             conn.commit()
 
     def update(self, machine_id: str, **fields: Any) -> Optional[dict]:
-        allowed = {"provider", "external_no", "share_url", "password", "note", "enabled"}
+        allowed = {"provider", "external_no", "share_url", "password", "note", "enabled", "expires_at"}
         changes = {k: v for k, v in fields.items() if k in allowed}
         if not changes:
             return self.get(machine_id)

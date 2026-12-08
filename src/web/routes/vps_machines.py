@@ -23,7 +23,12 @@ from pydantic import BaseModel
 
 from src.models.review import ReviewAudit
 from src.web.review_auth import SESSION_COOKIE, authenticate
-from src.web.vps_occupancy import machine_occupancy, project_occupancy_detail
+from src.web.vps_expiry import expiry_state
+from src.web.vps_occupancy import (
+    machine_occupancy,
+    project_occupancy_detail,
+    project_status_label,
+)
 from src.web.vps_share_link import (
     PROVIDER_EXTERNAL,
     PROVIDER_LABELS,
@@ -59,6 +64,18 @@ class BindBody(BaseModel):
 class ProjectsBody(BaseModel):
     project_ids: list[str]
     rebind: bool = False
+
+
+class SharePreviewBody(BaseModel):
+    text: str
+
+
+class CredentialsBody(BaseModel):
+    """更新机器凭据：只带了的字段才改，没带的保持原值（不要清空）。"""
+
+    share_url: Optional[str] = None
+    password: Optional[str] = None
+    expires_at: Optional[str] = None
 
 
 def _identity(request: Request) -> tuple[str, str | None]:
@@ -109,6 +126,8 @@ def _view(machine: dict, occupancy: dict, projects: list[str]) -> dict:
         "occupied": occupancy["occupied"],
         "occupying_projects": occupancy["projects"],
         "occupying_reasons": occupancy["reasons"],
+        "expires_at": machine.get("expires_at"),
+        "expiry": expiry_state(machine.get("expires_at")),
     }
 
 
@@ -193,6 +212,105 @@ def list_machines(request: Request):
         view["project_details"] = _project_details(request, m["machine_id"])
         machines.append(view)
     return {"machines": machines}
+
+
+@router.get("/projects/search")
+def search_projects(request: Request, q: str = "", limit: int = 20):
+    """按项目编号模糊搜索（给「关联项目」的搜索框用）。
+
+    - 数据来源与占用判定完全一致：``app.state.cache`` 里的项目快照，不另拉一份；
+    - 匹配规则：编号里**包含**关键字即可（不区分大小写，支持中间字符）；
+    - 按编号排序，最多返回 ``limit`` 条（默认 20，上限 50），``total`` 是命中总数。
+    """
+    _identity(request)
+    needle = (q or "").strip().lower()
+    limit = max(1, min(int(limit or 20), 50))
+    if not needle:
+        return {"items": [], "total": 0, "limit": limit}
+    cache = getattr(request.app.state, "cache", None)
+    matched = [
+        p for p in (cache.list_projects() if cache else [])
+        if needle in (p.project_id or "").lower()
+    ]
+    matched.sort(key=lambda p: p.project_id)
+    items = [
+        {
+            "project_id": p.project_id,
+            "project_name": p.project_name or "",
+            "status_label": project_status_label(p),
+        }
+        for p in matched[:limit]
+    ]
+    return {"items": items, "total": len(matched), "limit": limit}
+
+
+@router.post("/machines/{machine_id}/credentials/preview")
+async def preview_credentials(request: Request, machine_id: str):
+    """粘贴的分享内容 → 预览（不写库）。解析不出的字段让用户手工补，不静默丢掉。"""
+    _identity(request)
+    machine = _machines(request).get(machine_id)
+    if machine is None or machine["deleted"]:
+        raise HTTPException(status_code=404, detail="machine not found")
+    body = await _json_body(request, SharePreviewBody)
+    parsed = parse_share_text(body.text)
+    missing = [key for key in ("share_url", "password") if not parsed.get(key)]
+    return {
+        "ok": parsed["ok"],
+        "error": parsed.get("error") or "",
+        "share_url": parsed.get("share_url") or "",
+        "password": parsed.get("password") or "",
+        "expires_at": parsed.get("expires_at"),
+        "missing": missing,
+        # 当前值只回「有没有」，不回明文；密码要显示请用列表里的「显示密码」。
+        "current": {
+            "has_share_url": bool(machine["share_url"]),
+            "has_password": bool(machine["password"]),
+            "expires_at": machine.get("expires_at"),
+        },
+    }
+
+
+@router.put("/machines/{machine_id}/credentials")
+async def update_credentials(request: Request, machine_id: str):
+    """更新机器的访问链接 / 访问密码 / 有效期。**只带了的字段才改。**
+
+    凭据变更要留痕：写审计（谁、哪台、什么时候、改了哪些字段），
+    审计里**不记链接和密码明文**。
+    """
+    actor, actor_id = _identity(request)
+    store = _machines(request)
+    machine = store.get(machine_id)
+    if machine is None or machine["deleted"]:
+        raise HTTPException(status_code=404, detail="machine not found")
+    body = await _json_body(request, CredentialsBody)
+    changes: dict[str, Any] = {}
+    if body.share_url is not None and body.share_url.strip():
+        changes["share_url"] = body.share_url.strip()
+    if body.password is not None and body.password.strip():
+        changes["password"] = body.password.strip()
+    if body.expires_at is not None and body.expires_at.strip():
+        changes["expires_at"] = body.expires_at.strip()
+    if not changes:
+        raise HTTPException(
+            status_code=400,
+            detail="没有可更新的字段：链接、密码、有效期至少给一个（留空表示不改）",
+        )
+    store.update(machine_id, **changes)
+    request.app.state.store.append_review_audit(
+        ReviewAudit(
+            str(uuid4()), f"vps:{machine_id}", actor, "vps_credentials_updated",
+            datetime.now(timezone.utc), actor_id=actor_id,
+            after=",".join(sorted(changes)),
+        )
+    )
+    updated = store.get(machine_id)
+    return {
+        "ok": True,
+        "machine_id": machine_id,
+        "updated_fields": sorted(changes),
+        "expires_at": updated.get("expires_at"),
+        "expiry": expiry_state(updated.get("expires_at")),
+    }
 
 
 @router.post("/machines/parse")

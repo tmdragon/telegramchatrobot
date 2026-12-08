@@ -29,8 +29,14 @@
       </div>
       <div class="vps-form-row">
         <label class="vps-label" for="vps-projects">关联项目</label>
-        <input type="text" id="vps-projects" placeholder="完整项目编号，多个用逗号或空格分隔，如 MD-0853, K1-242">
-        <span class="vps-muted">一台机器可绑多个项目；一个项目只能绑一台机器</span>
+        <div class="vps-picker" data-picker="create">
+          <div class="vps-picker__chips" data-chips></div>
+          <input type="text" id="vps-projects" class="vps-picker__input" data-picker-input
+                 placeholder="输入编号关键字搜索后点选，如 MD-08" autocomplete="off">
+          <ul class="vps-picker__list" data-picker-list hidden></ul>
+          <div class="vps-picker__hint" data-picker-hint></div>
+        </div>
+        <span class="vps-muted">搜索后点选；一台机器可绑多个项目；一个项目只能绑一台机器</span>
       </div>
       <div class="vps-form-row">
         <label class="vps-label" for="vps-note">备注</label>
@@ -48,10 +54,10 @@
       <thead>
         <tr>
           <th>系统编号</th><th>来源</th><th>对方编号</th><th>访问链接</th>
-          <th>访问密码</th><th>关联项目</th><th>占用情况</th><th>备注</th><th>操作</th>
+          <th>访问密码</th><th>有效期</th><th>关联项目</th><th>占用情况</th><th>备注</th><th>操作</th>
         </tr>
       </thead>
-      <tbody id="vps-tbody"><tr><td colspan="9">加载中…</td></tr></tbody>
+      <tbody id="vps-tbody"><tr><td colspan="10">加载中…</td></tr></tbody>
     </table>
   </section>
 </main>
@@ -66,15 +72,134 @@
     return div.innerHTML;
   }
 
+  // ---------- 项目编号搜索选择 ----------
+  // 只接受像项目编号的输入：粘贴「链接 + 访问密码」那种整段内容不会误触发。
+  const ID_TOKEN = /^[A-Za-z0-9][A-Za-z0-9._\-()（）]*$/;
+
+  function splitIds(text) {
+    return (text || '').split(/[\s,，、;；]+/).map((s) => s.trim()).filter(Boolean);
+  }
+
+  function looksLikeIds(text) {
+    if (!text) return false;
+    if (/https?:\/\/|访问密码|密码\s*[:：]|企业名称|服务器名称/.test(text)) return false;
+    const tokens = splitIds(text);
+    return tokens.length > 0 && tokens.every((t) => ID_TOKEN.test(t));
+  }
+
+  async function searchProjects(q, limit) {
+    const response = await fetch(
+      `/api/vps/projects/search?q=${encodeURIComponent(q)}&limit=${limit || 20}`);
+    if (!response.ok) return { items: [], total: 0 };
+    return response.json();
+  }
+
+  async function verifyIds(ids) {
+    // 用同一个后台接口核对「这些编号真的存在吗」，返回不存在的那些。
+    const unknown = [];
+    for (const id of ids) {
+      const data = await searchProjects(id, 50);
+      const hit = (data.items || []).some(
+        (it) => it.project_id.toLowerCase() === id.toLowerCase());
+      if (!hit) unknown.push(id);
+    }
+    return unknown;
+  }
+
+  function makePicker(root) {
+    const chips = root.querySelector('[data-chips]');
+    const input = root.querySelector('[data-picker-input]');
+    const list = root.querySelector('[data-picker-list]');
+    const hint = root.querySelector('[data-picker-hint]');
+    let selected = [];
+    let timer = null;
+
+    function renderChips() {
+      chips.innerHTML = selected.length
+        ? selected.map((id) => `<span class="vps-chip vps-chip--picked">${esc(id)}` +
+            `<button type="button" class="vps-chip__x" data-chip-remove="${esc(id)}" aria-label="移除">×</button></span>`).join('')
+        : '<span class="vps-muted">未选择项目</span>';
+    }
+
+    function renderList(items) {
+      const usable = items.filter((it) => !selected.includes(it.project_id));
+      if (!usable.length) { list.hidden = true; list.innerHTML = ''; return; }
+      list.innerHTML = usable.map((it) =>
+        `<li><button type="button" data-pick="${esc(it.project_id)}">` +
+        `${esc(it.project_id)} · ${esc(it.project_name || '（未命名）')} · ${esc(it.status_label)}</button></li>`).join('');
+      list.hidden = false;
+    }
+
+    async function commitTyped() {
+      const text = input.value.trim();
+      if (!text) return;
+      if (!looksLikeIds(text)) {
+        hint.textContent = '这里只填项目编号；分享链接请粘贴到上面的「粘贴分享内容」框。';
+        return;
+      }
+      const ids = splitIds(text);
+      const unknown = await verifyIds(ids);
+      if (unknown.length) {
+        hint.textContent = `项目编号不存在：${unknown.join('、')}（没有加入）`;
+        return;
+      }
+      ids.forEach((id) => { if (!selected.includes(id)) selected.push(id); });
+      input.value = '';
+      hint.textContent = '';
+      renderChips();
+    }
+
+    input.addEventListener('input', () => {
+      const text = input.value.trim();
+      clearTimeout(timer);
+      if (!text || !looksLikeIds(text)) { list.hidden = true; return; }
+      timer = setTimeout(async () => {
+        const data = await searchProjects(text, 20);
+        renderList(data.items || []);
+      }, 250);
+    });
+    input.addEventListener('keydown', (event) => {
+      if (event.key === 'Enter') { event.preventDefault(); commitTyped(); list.hidden = true; }
+    });
+    input.addEventListener('blur', () => {
+      setTimeout(() => { commitTyped(); list.hidden = true; }, 180);
+    });
+    list.addEventListener('click', (event) => {
+      const btn = event.target.closest('[data-pick]');
+      if (!btn) return;
+      const id = btn.dataset.pick;
+      if (!selected.includes(id)) selected.push(id);
+      input.value = '';
+      hint.textContent = '';
+      list.hidden = true;
+      renderChips();
+    });
+    chips.addEventListener('click', (event) => {
+      const btn = event.target.closest('[data-chip-remove]');
+      if (!btn) return;
+      selected = selected.filter((id) => id !== btn.dataset.chipRemove);
+      renderChips();
+    });
+
+    return {
+      get selected() { return selected.slice(); },
+      setSelected(ids) { selected = (ids || []).slice(); renderChips(); },
+    };
+  }
+
+  const createPicker = makePicker(document.querySelector('[data-picker="create"]'));
+  createPicker.setSelected([]);
+  const rowPickers = {};
+
   async function loadMachines() {
     const response = await fetch('/api/vps/machines');
     const data = await response.json();
     if (!response.ok) {
-      tbody.innerHTML = `<tr><td colspan="9">${esc(data.detail || '加载失败')}</td></tr>`;
+      tbody.innerHTML = `<tr><td colspan="10">${esc(data.detail || '加载失败')}</td></tr>`;
       return;
     }
     if (!data.machines.length) {
-      tbody.innerHTML = '<tr><td colspan="9">还没有机器，先在上面加一台。</td></tr>';
+      tbody.innerHTML = '<tr><td colspan="10">还没有机器，先在上面加一台。</td></tr>';
       return;
     }
     tbody.innerHTML = data.machines.map((m) => {
@@ -96,11 +221,37 @@
         <td>${esc(m.external_no) || '<span class="vps-muted">—</span>'}</td>
         <td class="vps-url"><a href="${esc(m.share_url)}" target="_blank" rel="noreferrer noopener">${esc(m.share_url)}</a></td>
         <td>${password}</td>
+        <td class="vps-expiry">
+          <span class="vps-expiry__badge vps-expiry__badge--${esc(m.expiry.state)}"
+                title="${esc(m.expires_at || '机器表里没有记录有效期')}">${esc(m.expiry.text)}</span>
+          <div class="vps-expiry__when" data-expiry-when="${esc(m.expires_at || '')}"></div>
+          <button type="button" class="vps-share-open" data-share-open="${esc(m.machine_id)}">更新链接</button>
+          <div class="vps-share-edit" data-share-edit="${esc(m.machine_id)}" hidden>
+            <textarea rows="2" class="vps-share-text" data-share-text="${esc(m.machine_id)}"
+                      placeholder="粘贴新的一整段分享内容（链接 + 访问密码 + 有效期）"></textarea>
+            <div class="vps-share-actions">
+              <button type="button" class="vps-share-parse" data-share-parse="${esc(m.machine_id)}">解析</button>
+              <button type="button" class="vps-share-save" data-share-save="${esc(m.machine_id)}">保存</button>
+              <button type="button" class="vps-share-cancel" data-share-cancel="${esc(m.machine_id)}">取消</button>
+            </div>
+            <div class="vps-share-fields">
+              <label class="vps-label">访问链接 <input type="text" data-share-url="${esc(m.machine_id)}" placeholder="留空 = 不改"></label>
+              <label class="vps-label">访问密码 <input type="password" data-share-pw="${esc(m.machine_id)}" placeholder="留空 = 不改"></label>
+              <label class="vps-label">有效期 <input type="text" data-share-exp="${esc(m.machine_id)}" placeholder="留空 = 不改（ISO 时间）"></label>
+            </div>
+            <div class="vps-share-hint" data-share-hint="${esc(m.machine_id)}"></div>
+          </div>
+        </td>
         <td class="vps-projects-cell">
           <div class="vps-projects-view" data-projects-view="${esc(m.machine_id)}">${projects}</div>
           <div class="vps-projects-edit" data-projects-edit="${esc(m.machine_id)}" hidden>
-            <input type="text" class="vps-projects-input" data-projects-input="${esc(m.machine_id)}"
-                   value="${esc(m.projects.join(', '))}" placeholder="完整项目编号，多个用逗号分隔">
+            <div class="vps-picker" data-picker="${esc(m.machine_id)}">
+              <div class="vps-picker__chips" data-chips></div>
+              <input type="text" class="vps-picker__input" data-picker-input
+                     placeholder="输入编号关键字搜索后点选" autocomplete="off">
+              <ul class="vps-picker__list" data-picker-list hidden></ul>
+              <div class="vps-picker__hint" data-picker-hint></div>
+            </div>
             <button type="button" class="vps-projects-save" data-projects-save="${esc(m.machine_id)}">保存</button>
             <button type="button" class="vps-projects-cancel" data-projects-cancel="${esc(m.machine_id)}">取消</button>
           </div>
@@ -111,13 +262,14 @@
         <td><button type="button" class="vps-del-btn" data-del="${esc(m.machine_id)}" data-occupied="${m.occupied}">删除</button></td>
       </tr>`;
     }).join('');
-  }
 
-  function parseProjectIds(text) {
-    return (text || '')
-      .split(/[\s,，、;；]+/)
-      .map((s) => s.trim())
-      .filter(Boolean);
+    renderExpiryTimes(tbody);
+    for (const m of data.machines) {
+      const root = document.querySelector(`[data-picker="${m.machine_id}"]`);
+      if (!root) continue;
+      rowPickers[m.machine_id] = makePicker(root);
+      rowPickers[m.machine_id].setSelected(m.projects || []);
+    }
   }
 
   async function submitProjects(machineId, projectIds, rebind) {
@@ -180,7 +332,7 @@
       share_url: document.getElementById('vps-share-url').value,
       password: document.getElementById('vps-password').value,
       note: document.getElementById('vps-note').value,
-      project_ids: parseProjectIds(document.getElementById('vps-projects').value),
+      project_ids: createPicker.selected,
       rebind: false,
     };
     const post = (rebind) => fetch('/api/vps/machines', {
@@ -209,10 +361,77 @@
     msg.textContent = `已添加 ${data.machine_id}${data.projects && data.projects.length ? '，关联项目：' + data.projects.join('、') : ''}。`;
     document.getElementById('vps-share-text').value = '';
     event.target.reset();
+    createPicker.setSelected([]);
     await loadMachines();
   });
 
+  // 有效期按本地时区显示（服务器只给 ISO 和状态标记）。
+  function renderExpiryTimes(root) {
+    for (const node of (root || document).querySelectorAll('[data-expiry-when]')) {
+      const raw = node.getAttribute('data-expiry-when');
+      node.textContent = raw ? new Date(raw).toLocaleString() : '';
+    }
+  }
+
+  async function previewShare(machineId) {
+    const text = document.querySelector(`[data-share-text="${machineId}"]`).value;
+    const hint = document.querySelector(`[data-share-hint="${machineId}"]`);
+    const response = await fetch(`/api/vps/machines/${encodeURIComponent(machineId)}/credentials/preview`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ text }),
+    });
+    const data = await response.json();
+    if (!response.ok) { hint.textContent = data.detail || '解析失败'; return; }
+    if (!data.ok) {
+      hint.textContent = `没解析出来：${data.error || '内容里没有链接'}。可以在下面手工填链接和密码。`;
+      return;
+    }
+    if (data.share_url) document.querySelector(`[data-share-url="${machineId}"]`).value = data.share_url;
+    if (data.password) document.querySelector(`[data-share-pw="${machineId}"]`).value = data.password;
+    if (data.expires_at) document.querySelector(`[data-share-exp="${machineId}"]`).value = data.expires_at;
+    const missing = (data.missing || []).map((k) => (k === 'share_url' ? '访问链接' : '访问密码'));
+    hint.textContent = missing.length
+      ? `已解析；还缺：${missing.join('、')}（留空则保持原值不变）。`
+      : '已解析，确认后点「保存」。';
+  }
+
+  async function saveShare(machineId) {
+    const hint = document.querySelector(`[data-share-hint="${machineId}"]`);
+    const body = {
+      share_url: document.querySelector(`[data-share-url="${machineId}"]`).value,
+      password: document.querySelector(`[data-share-pw="${machineId}"]`).value,
+      expires_at: document.querySelector(`[data-share-exp="${machineId}"]`).value,
+    };
+    const response = await fetch(`/api/vps/machines/${encodeURIComponent(machineId)}/credentials`, {
+      method: 'PUT', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+    const data = await response.json();
+    if (!response.ok) { hint.textContent = data.detail || '保存失败'; return; }
+    listMsg.textContent = `${machineId} 已更新：${data.updated_fields.join('、')}。`;
+    await loadMachines();
+  }
+
   tbody.addEventListener('click', async (event) => {
+    const shareOpen = event.target.closest('[data-share-open]');
+    if (shareOpen) {
+      const id = shareOpen.dataset.shareOpen;
+      document.querySelector(`[data-share-edit="${id}"]`).hidden = false;
+      shareOpen.hidden = true;
+      return;
+    }
+    const shareCancel = event.target.closest('[data-share-cancel]');
+    if (shareCancel) {
+      const id = shareCancel.dataset.shareCancel;
+      document.querySelector(`[data-share-edit="${id}"]`).hidden = true;
+      document.querySelector(`[data-share-open="${id}"]`).hidden = false;
+      return;
+    }
+    const shareParse = event.target.closest('[data-share-parse]');
+    if (shareParse) { await previewShare(shareParse.dataset.shareParse); return; }
+    const shareSave = event.target.closest('[data-share-save]');
+    if (shareSave) { await saveShare(shareSave.dataset.shareSave); return; }
+
     const open = event.target.closest('[data-projects-open]');
     if (open) {
       const id = open.dataset.projectsOpen;
@@ -232,9 +451,9 @@
     const save = event.target.closest('[data-projects-save]');
     if (save) {
       const id = save.dataset.projectsSave;
-      const input = document.querySelector(`[data-projects-input="${id}"]`);
+      const picker = rowPickers[id];
       save.disabled = true;
-      await submitProjects(id, parseProjectIds(input.value), false);
+      await submitProjects(id, picker ? picker.selected : [], false);
       save.disabled = false;
       return;
     }
