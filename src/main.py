@@ -142,8 +142,14 @@ def main(argv: list[str] | None = None) -> int:
     from src.review.vps_report import ReportRegistry
 
     vps_report_registry = ReportRegistry()
+    # 构建记录表：worker 与回调接口共用同一个实例（同一个 SQLite 文件）。
+    from src.store.review_build import ReviewBuildStore
+
+    review_build_store = ReviewBuildStore(store.db_path)
+    review_build_store.init_schema()
     review_worker = None
     if cfg.review_worker_enabled:
+        from src.review.build import BuildCoordinator
         from src.review.worker import ReviewWorker
         from src.web.review_workflow import ReviewWorkflow
 
@@ -159,6 +165,12 @@ def main(argv: list[str] | None = None) -> int:
                 callback_base_url=cfg.review_callback_base_url,
                 report_secret=cfg.review_vps_report_secret,
                 registry=vps_report_registry,
+                # 拿不到 AAB 链接时发起一次构建；回调地址复用同一个公网 base。
+                builds=BuildCoordinator(
+                    store=review_build_store,
+                    gp_packer=gp_packer_client,
+                    callback_base_url=cfg.review_callback_base_url,
+                ),
             )
             print("[review-worker] 已启用（串行，每 60 秒扫一次）")
     from src.scheduler.jobs import add_review_worker_job
@@ -182,6 +194,8 @@ def main(argv: list[str] | None = None) -> int:
     app.state.review_workflow.cache = cache
     # 与 worker 共用同一个回执登记处（create_app 里先建了一个占位实例）。
     app.state.vps_report_registry = vps_report_registry
+    # 与 worker 共用同一个构建记录表实例。
+    app.state.review_build_store = review_build_store
     app.state.broadcast_svc = broadcast_svc
     app.state.refresher = refresher  # 复用 scheduler 用的同一个实例
     app.state.scheduler_cfg = scheduler_cfg  # 商店监测手动触发用

@@ -170,6 +170,33 @@ class ReviewWorkflow:
 
     # ---------- 步骤 ----------
 
+    def fill_artifact(
+        self,
+        task_id: str,
+        *,
+        artifact_sha256: str | None = None,
+        version_code: int | None = None,
+        actor: str = "",
+        actor_id: str | None = None,
+        request_id: str | None = None,
+    ) -> ReviewTask:
+        """把构建产物的权威信息填回任务（不改状态）。
+
+        下载链接是凭据，**不写进任务**——只落 sha256 与版本号。
+        """
+        task = self.store.get_review_task(task_id)
+        if task is None:
+            raise ReviewWorkflowError(404, "task not found")
+        if artifact_sha256 is not None:
+            task.artifact_sha256 = artifact_sha256
+        if version_code is not None:
+            task.version_code = version_code
+        task.updated_at = datetime.now(timezone.utc)
+        self.store.update_review_task(task)
+        self._audit(task_id, None, actor, "task_artifact_filled", actor_id,
+                    after=f"version_code={task.version_code}", request_id=request_id)
+        return task
+
     def plan_steps(
         self,
         task_id: str,

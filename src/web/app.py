@@ -187,6 +187,20 @@ def create_app(
         raw_report_secret.strip() if isinstance(raw_report_secret, str) else ""
     )
 
+    # gp-packer 构建记录：回调接口靠它校验一次性令牌、落终态结果。
+    # 独立成表（src/store/review_build.py），跟 review 主表分开。
+    review_build_store = None
+    db_path = getattr(store, "db_path", None)
+    if db_path is not None:
+        try:
+            from src.store.review_build import ReviewBuildStore
+
+            review_build_store = ReviewBuildStore(db_path)
+            review_build_store.init_schema()
+        except Exception:
+            review_build_store = None
+    app.state.review_build_store = review_build_store
+
     # Jinja2 环境（autoescape 默认 on：.html/.xml/.htm；这里强制 on 更稳）
     templates = Jinja2Templates(directory=TEMPLATES_DIR)
     templates.env.autoescape = True
@@ -213,6 +227,8 @@ def create_app(
     app.include_router(review_routes.router)
     from src.web.routes import review_vps_report as review_vps_report_routes
     app.include_router(review_vps_report_routes.router)
+    from src.web.routes import review_build_callback as review_build_callback_routes
+    app.include_router(review_build_callback_routes.router)
     from src.web.routes import review_pages as review_pages_routes
     app.include_router(review_pages_routes.router)
 

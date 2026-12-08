@@ -10,6 +10,8 @@ REVIEW_TASK_STATUSES = frozenset({
     "preparing",
     "waiting_human",
     "awaiting_approval",
+    # 等 gp-packer 的 AAB 构建结果（回调或轮询），期间 worker 不会重复发起构建。
+    "awaiting_build",
     "running",
     "completed",
     "failed",
@@ -19,8 +21,11 @@ REVIEW_TASK_STATUSES = frozenset({
 # 合法转移：其余组合一律拒绝。
 REVIEW_TASK_TRANSITIONS: dict[str, frozenset[str]] = {
     "preparing": frozenset({"running", "awaiting_approval", "waiting_human", "cancelled"}),
-    "running": frozenset({"awaiting_approval", "waiting_human", "completed", "failed", "cancelled"}),
+    "running": frozenset({
+        "awaiting_approval", "awaiting_build", "waiting_human", "completed", "failed", "cancelled",
+    }),
     "awaiting_approval": frozenset({"running", "cancelled"}),
+    "awaiting_build": frozenset({"running", "failed", "cancelled"}),
     "waiting_human": frozenset({"running", "failed", "cancelled"}),
     "failed": frozenset({"preparing", "running"}),
     "completed": frozenset(),
@@ -37,15 +42,20 @@ REVIEW_STEP_STATUSES = frozenset({
     "failed",
     "blocked_human",
     "awaiting_approval",
+    # 步骤已发起外部构建，在等对方的终态通知。
+    "awaiting_build",
     "skipped",
     "cancelled",
 })
 
 REVIEW_STEP_TRANSITIONS: dict[str, frozenset[str]] = {
     "pending": frozenset({"ready", "skipped", "cancelled"}),
-    "ready": frozenset({"running", "awaiting_approval", "blocked_human", "skipped", "cancelled"}),
-    "running": frozenset({"succeeded", "failed", "awaiting_approval", "blocked_human", "cancelled"}),
+    "ready": frozenset({"running", "awaiting_approval", "awaiting_build", "blocked_human", "skipped", "cancelled"}),
+    "running": frozenset({
+        "succeeded", "failed", "awaiting_approval", "awaiting_build", "blocked_human", "cancelled",
+    }),
     "awaiting_approval": frozenset({"ready", "running", "cancelled"}),
+    "awaiting_build": frozenset({"ready", "running", "failed", "cancelled"}),
     "blocked_human": frozenset({"ready", "running", "failed", "cancelled"}),
     "failed": frozenset({"ready", "running", "cancelled"}),
     "succeeded": frozenset(),
@@ -169,3 +179,27 @@ class ReviewSession:
     created_at: datetime
     expires_at: datetime
     revoked: bool = False
+
+
+@dataclass
+class ReviewBuild:
+    """一次向 gp-packer 发起的 AAB 构建（每个任务最多一条）。
+
+    回调令牌只存 SHA256 哈希；明文只在发起构建时出现在 callback_url 里。
+    """
+
+    task_id: str
+    appid: str
+    build_type: str = "aab"
+    build_id: int | None = None
+    callback_token_hash: str = ""
+    # requested → queued/running（对方状态）→ succeeded/failed/canceled
+    status: str = "requested"
+    version_code: int | None = None
+    artifacts: str | None = None  # JSON 文本：[{"filename": ..., "size": ...}]
+    error: str | None = None
+    result_received: bool = False  # 终态结果已落库（回调或轮询）
+    adopted: bool = False  # 409 领养的构建：回调不会打给我们，只能轮询
+    consumed: bool = False  # worker 已按终态结果处置过（续跑或判失败）
+    requested_at: datetime | None = None
+    updated_at: datetime | None = None
