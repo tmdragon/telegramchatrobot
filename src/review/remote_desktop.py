@@ -24,8 +24,11 @@ from __future__ import annotations
 
 import asyncio
 import io
+import logging
 import time
 from dataclasses import dataclass
+
+log = logging.getLogger(__name__)
 
 VIEWPORT = {"width": 1600, "height": 1024}
 
@@ -288,6 +291,10 @@ class RemoteDesktop:
         """
         state = await self.state()
         if state.navy_ratio < CONSOLE_NAVY_RATIO or state.console_point is None:
+            log.info(
+                "review: 控制台没开（深蓝占比 %.4f），点任务栏 %s（桌面 rect=%s）",
+                state.navy_ratio, self._taskbar_point(state.rect), state.rect,
+            )
             await self._click_rel(state.rect, PS_ICON_REL)
             await self.page.wait_for_timeout(6000)
             state = await self.state()
@@ -296,11 +303,22 @@ class RemoteDesktop:
             await self.page.wait_for_timeout(6000)
             state = await self.state()
         if state.navy_ratio < CONSOLE_NAVY_RATIO or state.console_point is None:
-            raise RemoteDesktopError("PowerShell 控制台没起来")
+            raise RemoteDesktopError(
+                f"点了任务栏（{self._taskbar_point(state.rect)}）两次也没看到 PowerShell 控制台"
+                f"（深蓝像素占比 {state.navy_ratio:.4f}，判定阈值 {CONSOLE_NAVY_RATIO}）。"
+                "这台机器的任务栏上可能没有固定 PowerShell 图标，"
+                "或者图标位置与库鸟云不同（这个坐标是按库鸟云桌面量的）"
+            )
 
         await self.page.mouse.click(*state.console_point)
         await self.page.wait_for_timeout(1500)
         return state
+
+    def _taskbar_point(self, rect: tuple[int, int, int, int]) -> str:
+        """这次实际会点到的屏幕坐标（只用于日志与报错）。"""
+        x = rect[0] + (rect[2] - rect[0]) * PS_ICON_REL[0]
+        y = rect[1] + (rect[3] - rect[1]) * PS_ICON_REL[1]
+        return f"{int(x)},{int(y)}"
 
     # ---------- 输入 ----------
 

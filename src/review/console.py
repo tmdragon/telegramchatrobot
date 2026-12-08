@@ -37,7 +37,9 @@ async def focus_console(desktop, *, clear: bool = True) -> None:
     try:
         state = await desktop.ensure_console()
     except Exception as exc:  # noqa: BLE001
-        raise ConsoleError(f"PowerShell 控制台没起来：{exc}") from exc
+        # 原样带出原因（它已经写清了「点了哪里、为什么判失败」），不要再套一层同义前缀——
+        # 2026-12-09 线上就是这么变成「PowerShell 控制台没起来：PowerShell 控制台没起来」的。
+        raise ConsoleError(str(exc)) from exc
 
     ratio = getattr(state, "navy_ratio", 0.0)
     log.info("review: 控制台已就绪（深蓝像素占比 %.4f）", ratio)
