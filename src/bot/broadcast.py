@@ -263,10 +263,14 @@ class BroadcastSvc:
                     "broadcast: %s 播报抛错（%s），已放回队列（第 %d 次）",
                     project.project_id, type(exc).__name__, attempts,
                 )
+                await self._alert_admin(
+                    f"⚠ 播报出错: project={project.project_id} {type(exc).__name__}，已放回队列重试"
+                )
                 continue
             if result.get("sent", 0) > 0:
                 sent += 1
-                refresher.pending_changes.ack(project.project_id)
+                # 只摘掉这一条（同一个项目可能还压着别的变化）
+                refresher.pending_changes.ack(project.project_id, status=project.status)
             elif result.get("failed", 0) > 0:
                 failed += 1
                 attempts = refresher.pending_changes.requeue(project)
@@ -277,7 +281,7 @@ class BroadcastSvc:
                 # sent==0 且 failed==0 → 没有目标群：以前直接出队，现在留痕 + 有限重试
                 attempts = refresher.pending_changes.requeue(project)
                 if attempts >= MAX_NO_TARGET_ATTEMPTS:
-                    refresher.pending_changes.ack(project.project_id)
+                    refresher.pending_changes.ack(project.project_id, status=project.status)
                     log.error(
                         "broadcast: %s 连续 %d 轮都没有可播报的目标群，放弃并留痕",
                         project.project_id, attempts,
@@ -290,6 +294,9 @@ class BroadcastSvc:
                         sent_at=datetime.now(timezone.utc),
                         success=False,
                         error=f"没有可播报的目标群（映射缺失或未启用），重试 {attempts} 轮后放弃",
+                    )
+                    await self._alert_admin(
+                        f"⚠ 播报放弃: project={project.project_id} 连续 {attempts} 轮没有可播报的目标群"
                     )
                 else:
                     log.warning(
@@ -315,16 +322,36 @@ class BroadcastSvc:
                 "broadcast: %s 立即播报抛错，已放回队列（第 %d 次）",
                 project.project_id, attempts,
             )
+            await self._alert_admin(
+                f"⚠ 立即播报出错: project={project.project_id} {type(exc).__name__}，已放回队列重试"
+            )
             return {"sent": 0, "skipped": 0, "failed": 1}
         if result.get("sent", 0) > 0 and result.get("failed", 0) == 0:
-            refresher.pending_changes.ack(project.project_id)
+            refresher.pending_changes.ack(project.project_id, status=project.status)
         else:
             attempts = refresher.pending_changes.requeue(project)
             log.warning(
                 "broadcast: %s 立即播报未成功（sent=%s failed=%s），放回队列（第 %d 次）",
                 project.project_id, result.get("sent"), result.get("failed"), attempts,
             )
+            await self._alert_admin(
+                f"⚠ 立即播报未成功: project={project.project_id} "
+                f"sent={result.get('sent')} failed={result.get('failed')}，已放回队列重试"
+            )
         return result
+
+    async def _alert_admin(self, text: str) -> None:
+        """播报链路出错时告警管理员（私聊 admin_chat_id）。
+
+        告警本身失败不能影响主流程（否则一条告警发不出去就把播报也卡住）。
+        整段按 MarkdownV2 转义：编号里的 ``-`` 是保留字符。
+        """
+        try:
+            from src.bot.notifications import notify_admin
+            from src.bot.templates import escape_markdown_v2
+            await notify_admin(self.bot_service, self.admin_chat_id, escape_markdown_v2(text))
+        except Exception:  # noqa: BLE001
+            log.exception("broadcast: 管理员告警发送失败：%s", text)
 
     async def broadcast_internal_only(self, project: Project) -> dict:
         """只发到内部管理群（admin_broadcast_chats），不发给项目映射群。

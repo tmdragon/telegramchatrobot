@@ -142,7 +142,8 @@ async def test_mapping_load_failure_keeps_the_change_in_the_queue():
 
     assert result["failed"] == 1
     assert len(refresher.pending_changes) == 1      # 还在队列里，下一轮重试
-    assert bot.sent == []
+    # 只允许有给管理员私聊的告警，不能往任何群里发
+    assert [chat for chat, _ in bot.sent if chat in (CHAT, ADMIN)] == []
 
 
 # ---------- 3. 成功才出队 ----------
@@ -207,7 +208,9 @@ async def test_change_without_targets_is_retried_then_recorded():
     assert len(refresher.pending_changes) == 0         # 超过次数才放弃
     assert store.rows and store.rows[-1]["success"] is False
     assert "没有可播报的目标群" in store.rows[-1]["error"]
-    assert bot.sent == []
+    # 只允许有给管理员私聊的告警，不能往任何群里发
+    assert [chat for chat, _ in bot.sent if chat in (CHAT, ADMIN)] == []
+    assert any(chat == "1" for chat, _ in bot.sent)    # 放弃时告警管理员
 
 
 # ---------- 5. 429 与同群间隔 ----------
@@ -243,18 +246,37 @@ async def test_minimum_interval_between_sends_to_the_same_chat():
 
 # ---------- 6/7. 队列与刷新 ----------
 
-def test_queue_counts_attempts_and_logs_overwrites(caplog):
+def test_queue_keeps_every_change_of_a_project_and_counts_attempts():
     queue = ChangeQueue()
     p1 = _project("AAW-0385", StatusCode.ORDERED)
     p2 = _project("AAW-0385", StatusCode.MAKING)
     queue.add(p1)
     queue.add(p2)                                    # 同一项目又变了一次
-    assert len(queue) == 1
+    assert len(queue) == 2                            # 两条都保留
     assert queue.requeue(p2) == 1
     assert queue.requeue(p2) == 2
     assert queue.attempts("AAW-0385") == 2
+    queue.ack("AAW-0385", status=StatusCode.MAKING)   # 只摘掉一条
+    assert [p.status for p in queue.peek()] == [StatusCode.ORDERED]
     queue.ack("AAW-0385")
     assert queue.attempts("AAW-0385") == 0
+
+
+@pytest.mark.asyncio
+async def test_two_changes_of_one_project_both_get_broadcast():
+    """同一项目一轮内变了两次 → 两条都要播出去。"""
+    bot = _Bot()
+    svc = _svc([_mapping("AAW-0385")], bot=bot)
+    refresher = _Refresher()
+    refresher.pending_changes.add(_project("AAW-0385", StatusCode.ORDERED))
+    refresher.pending_changes.add(_project("AAW-0385", StatusCode.MAKING))
+
+    result = await svc.broadcast_pending_changes(refresher)
+
+    to_group = [text for chat, text in bot.sent if chat == CHAT]
+    assert len(to_group) == 2
+    assert result["sent"] == 2
+    assert len(refresher.pending_changes) == 0
 
 
 def test_store_find_unbroadcast_projects_is_read_only(tmp_path):
