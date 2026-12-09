@@ -349,6 +349,68 @@ async def test_bot_admin_alert_escapes_backslash_in_error_text():
     assert not errors, errors
 
 
+# ---------- 通知接口的管理群告警模板（经 _send_alert 直送，不做二次转义） ----------
+
+GP_NOTIFY_ERRORS = [
+    "HTTP 403：token lacks notifications grant (appid=PB-0596)",
+    "request failed: ConnectError: [Errno 110] Connection timed out",
+    r"C:\Users\aa\gp_packer\cert.pem not found",
+    "rate limited (60/min) — retry_after=30",
+    "对方返回：项目已存在_重复提交（中文括号不受影响）",
+    "unknown error",
+]
+
+
+@pytest.mark.parametrize("error", GP_NOTIFY_ERRORS)
+def test_gp_notify_alert_is_markdown_v2_safe(error):
+    """建项目后通知 gp-packer 失败的告警必须发得出去（2026-12-09 实测恒为非法）。"""
+    from src.bot.notify_templates import render_gp_notify_alert
+
+    text = render_gp_notify_alert(project_id="PB-0596", error=error, now=NOW)
+    errors = validate_markdown_v2(text)
+    assert not errors, f"这条告警发不出去: {errors}\n{text}"
+
+
+def test_all_notify_alert_templates_are_markdown_v2_safe():
+    """四个管理群告警模板一个都不能坏（改 gp-packer 那个不能连累其它三个）。"""
+    from src.bot.notify_templates import (
+        render_ad_conflict_alert,
+        render_gp_notify_alert,
+        render_status_write_alert,
+        render_unmatched_alert,
+    )
+
+    texts = [
+        render_unmatched_alert(project_id="PB-0596", package_name="com.a.b",
+                               apk_url="https://x/y.apk", now=NOW),
+        render_ad_conflict_alert(project_id="PB-0596", project_name="BetGo-Combo Seven",
+                                 sheet_ad_info="abc", request_ad_info="xyz", now=NOW),
+        render_status_write_alert(project_id="PB-0596", target_status="等待提审",
+                                  error="gspread 502 (retry=3)", actor="bot-build", now=NOW),
+        render_gp_notify_alert(project_id="PB-0596", error="HTTP 403 (grant=missing)",
+                               now=NOW),
+    ]
+    for text in texts:
+        assert not validate_markdown_v2(text), validate_markdown_v2(text)
+
+
+async def test_gp_notify_alert_is_not_double_escaped():
+    """模板走 _send_alert 直送：发出的文本必须与模板输出逐字一致（不能再转义一次）。"""
+    from src.bot.notify_templates import render_gp_notify_alert
+    from src.web.notify_alerts import alert_gp_notify_failed
+
+    app = _AlertApp()
+    delivered = await alert_gp_notify_failed(
+        app, project_id="PB-0596", error="HTTP 403 (grant=missing)", now=NOW,
+    )
+    assert delivered == ["-1004465951132"]
+    expected = render_gp_notify_alert(
+        project_id="PB-0596", error="HTTP 403 (grant=missing)", now=NOW,
+    )
+    assert app.sent[0][1] == expected
+    assert not validate_markdown_v2(app.sent[0][1])
+
+
 # ---------- 校验器自检 ----------
 
 def test_validator_flags_known_bad_text():

@@ -174,16 +174,28 @@ def render_gp_notify_alert(
     """给 gp-packer-server 发通知失败时的告警(发管理员群)。
 
     项目本身已经创建成功(这不影响创建),只是对方没收到 App ID 变更通知。
+
+    转义：这个模板经 ``notify_alerts.alert_gp_notify_failed`` → ``_send_alert``
+    **直送** ``bot_service.send_message``（强制 MarkdownV2），那条路径不做转义，
+    所以这里必须自己转义干净（2026-12-09 复核：标题里的 ``gp-packer`` 和正文里的
+    半角括号没转义 → 整条被 Telegram 拒收，管理群永远收不到）。
     """
     pid = escape_code_entity(project_id)
     err = escape_markdown_v2(error or "unknown error")
+    title = escape_markdown_v2("gp-packer 通知发送失败")
+    hint1 = escape_markdown_v2(
+        "项目已创建成功(不受影响),但 gp-packer-server 没收到 App ID 变更通知。"
+    )
+    hint2 = escape_markdown_v2(
+        "请检查:token 是否带 notifications 授权 / 网络 / 对方限流(60 次每分钟)。"
+    )
     lines = [
-        "⚠️ *gp-packer 通知发送失败*",
+        f"⚠️ *{title}*",
         f"▸ 项目编号：`{pid}`",
         f"▸ 错误：{err}",
         "",
-        "项目已创建成功(不受影响),但 gp-packer-server 没收到 App ID 变更通知。",
-        "请检查:token 是否带 notifications 授权 / 网络 / 对方限流(60 次每分钟)。",
+        hint1,
+        hint2,
         "",
         f"— `{now.astimezone(DISPLAY_TZ).strftime('%m-%d %H:%M')}` 通知接口",
     ]

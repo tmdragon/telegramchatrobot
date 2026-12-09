@@ -255,13 +255,17 @@ async def test_pass_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
     try:
         result = await _trigger_aab_build(context, project_id, episode_at)
     except Exception as exc:  # noqa: BLE001 —— sqlite / 未预期异常不能一路抛到 PTB
-        # 兜底（F5）：客户群给一句固定文案（不含内部细节）、管理群告警、状态保持不变。
+        # 兜底（F5/L1）：客户群给一句**与事实一致**的固定文案（不含内部细节）、
+        # 管理群告警写清真实情况、状态保持不变。
+        # 注意：异常可能发生在「请求已经发出去、对方已建构建」之后（例如落库时 sqlite 崩），
+        # 所以不能说「请求没发成功」；也不能说「已发起」——两种情况都可能。
         log.exception("status_command: 发起打 AAB 时未预期异常 project=%s", project_id)
         await _alert_admin(
             context,
-            f"⚠ 测试通过：{project_id} 发起打 AAB 时内部异常 {type(exc).__name__}，状态未改动",
+            f"⚠ 测试通过：{project_id} 处理打 AAB 时内部异常 {type(exc).__name__}，"
+            "状态未改动；请求可能已经发给对方，请核对构建记录后再决定是否重发指令",
         )
-        await message.reply_text(f"⚠ {project_id} {_BUILD_FAILED_LINE}")
+        await message.reply_text(f"⚠ {project_id} {_INTERNAL_ERROR_LINE}")
         return
     if not result["ok"]:
         # 对方返回的 detail / HTTP 状态码 / 授权信息只进管理群告警与结构化日志
@@ -328,6 +332,8 @@ async def test_pass_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
 # 管理群告警和结构化日志。两句固定文案，各自与事实一致（F4）：
 _BUILD_FAILED_LINE = "打 AAB 请求这次没发成功，已通知管理员，项目状态未改动"
 _WRITE_FAILED_LINE = "状态这次没写成功，已通知管理员处理，项目状态未改动"
+# 未预期异常（sqlite 等）时用：请求**可能已经发出去了**，所以不能断言「没发成功」。
+_INTERNAL_ERROR_LINE = "这次处理没走完，已通知管理员处理，项目状态未改动"
 
 
 async def _episode_at(store, project, now: datetime) -> datetime:

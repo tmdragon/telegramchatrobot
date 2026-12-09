@@ -332,11 +332,13 @@ async def test_unexpected_error_in_trigger_is_contained(tmp_path):
     assert project.status is StatusCode.CLIENT_REVIEW
     assert sheet_repo.calls == []
     reply = update.message.replies[0]
-    assert "打 AAB 请求这次没发成功" in reply and "未改动" in reply
+    # L1：异常可能发生在请求已发出之后 → 文案不能断言「请求没发成功」
+    assert "这次处理没走完" in reply and "已通知管理员" in reply and "未改动" in reply
+    assert "打 AAB 请求这次没发成功" not in reply
     assert "sqlite" not in reply.lower() and "OperationalError" not in reply
     alerts = context.bot_data["bot_service"].alerts
     assert len(alerts) == 1 and alerts[0][0] == ADMIN_GROUP
-    assert "内部异常" in alerts[0][1]
+    assert "内部异常" in alerts[0][1] and "可能已经发给对方" in alerts[0][1]
 
 
 # ---------- 3. 跨群：匹配不到，且不发构建 ----------
