@@ -720,6 +720,54 @@ class Store:
         )
         return (row["status_code"], sc_at, row["payment_code"], pc_at)
 
+    def find_unbroadcast_projects(self, limit: int = 200) -> list[dict]:
+        """**只读**：找出「状态变了但没有对应成功播报」的项目。
+
+        判据：`project_state` 里记录的当前状态，在 `broadcast_log` 里找不到
+        「同项目 + 同状态 + 成功」的记录。2026-12-09 的 AAW-0385/0386 就是这种
+        欠账（新建项目不播报 + 重启后第一次 refresh 吞变化）。
+
+        两边的状态码都先过一遍 :func:`src.models.status.normalize`：历史上
+        `broadcast_log.status_code` 有存枚举值（CLIENT_REVIEW）的，也有存中文
+        展示名（对方验收中）的，不归一化会把播过的项目误判成欠账。
+
+        只读查询，不改任何数据。
+        """
+        from src.models.status import normalize
+
+        def _code(value: str | None) -> str | None:
+            if not value:
+                return None
+            code = normalize(value)
+            return getattr(code, "value", code)
+
+        with self._conn() as conn:
+            states = conn.execute(
+                "SELECT project_id, status_code, status_changed_at FROM project_state"
+            ).fetchall()
+            sent = conn.execute(
+                "SELECT project_id, status_code FROM broadcast_log WHERE success = 1"
+            ).fetchall()
+
+        covered: dict[str, set[str | None]] = {}
+        for row in sent:
+            covered.setdefault(row["project_id"], set()).add(_code(row["status_code"]))
+
+        out: list[dict] = []
+        for row in states:
+            code = _code(row["status_code"])
+            if code is None:
+                continue                      # 状态识别不出来的不算欠账
+            if code in covered.get(row["project_id"], set()):
+                continue
+            out.append({
+                "project_id": row["project_id"],
+                "status_code": row["status_code"],
+                "status_changed_at": row["status_changed_at"],
+            })
+        out.sort(key=lambda item: item["status_changed_at"] or "", reverse=True)
+        return out[: int(limit)]
+
     def upsert_project_state(
         self,
         project_id: str,

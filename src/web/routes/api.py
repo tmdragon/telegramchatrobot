@@ -1573,6 +1573,21 @@ async def post_project(request: Request, body: NewProjectBody):
         log.exception("cache refresh failed after new project %s", pid)
         # cache 暂留旧数据,但 sheet 已成功,下次 refresh 会同步
 
+    # 4.5 新建项目即播报(2026-12-09 线上事故:新建项目本身不播报,只能等下一次
+    #     refresh 的 diff;如果那次正好是重启后的第一次 refresh,变化会被永久吞掉)。
+    #     这里直接把新项目塞进待播队列并立刻播,不再依赖下一次 refresh。
+    broadcast_svc = getattr(app.state, "broadcast_svc", None)
+    refresher = getattr(app.state, "refresher", None)
+    if body.mapping is not None and broadcast_svc is not None and refresher is not None:
+        new_p = cache.get(pid)
+        if new_p is not None:
+            try:
+                # note_status_change 会同步 refresher 的快照,避免下次 refresh 再播一遍
+                refresher.note_status_change(new_p)
+                await broadcast_svc.broadcast_pending_changes(refresher)
+            except Exception:  # noqa: BLE001
+                log.exception("broadcast after project create failed (project=%s)", pid)
+
     # 5. 写对账表(可选:如果配了 reconciliation sheet 且传了 amount)
     #    对账表失败不阻塞项目创建,只记日志
     reconciliation_warning = None

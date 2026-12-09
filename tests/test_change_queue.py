@@ -34,6 +34,8 @@ def _refresher(cache=None) -> BackgroundRefresher:
     mapping_repo = MagicMock()
     mapping_repo.load_all = MagicMock(return_value=[])
     store = MagicMock()
+    # 冷启动：库里没有持久化状态 → 第一次 refresh 只建基线（见 refresher 的冷启动判断）
+    store.get_project_state = MagicMock(return_value=None)
     cfg = MagicMock()
     cfg.spreadsheets = [MagicMock(id="ss1", name="项目主表")]
     return BackgroundRefresher(sheet_repo, mapping_repo, store, cfg, cache or ProjectCache())

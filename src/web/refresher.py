@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 from datetime import datetime, timezone
 from typing import Any, Optional
 
@@ -18,6 +19,8 @@ from src.sheets.repo import SheetRepo
 from src.store.db import Store
 from src.web.cache import ProjectCache
 from src.web.change_queue import ChangeQueue
+
+log = logging.getLogger(__name__)
 
 
 class BackgroundRefresher:
@@ -143,6 +146,12 @@ class BackgroundRefresher:
         # fetch_all 是同步阻塞 —— 必须 to_thread
         try:
             projects = await asyncio.to_thread(self.sheet_repo.fetch_all, targets)
+            # 2026-12-09 线上事故：重启后第一次 refresh 原本**不计算变化**，重启期间
+            # 发生的状态变化/新项目会被永久吞掉（AAW-0385/0386 就是这么丢的）。
+            # 所以先在 hydrate 之前把库里持久化的状态抓下来当"旧状态"。
+            prev_states = {
+                p.project_id: self.store.get_project_state(p.project_id) for p in projects
+            }
             # SheetRepo 默认 status_changed_at = fetched_at（每次 rebuild dict 都重写）。
             # 用持久化的 project_state 表覆盖，让 status_changed_at 跨重启持续。
             self._hydrate_status_changed_at(projects)
@@ -150,7 +159,21 @@ class BackgroundRefresher:
 
             # 计算状态变化（在替换 cache 与 _previous 之前）
             new_index = {p.project_id: p for p in projects}
-            if not is_first_refresh:
+            if is_first_refresh:
+                # 第一次刷新：用库里的状态码当旧状态；库里没有记录 → 当新项目。
+                # 例外：**冷启动**（库里一条状态都没有）时仍然不算变化，
+                # 否则全新部署会把全部项目当成"新项目"播一遍。
+                known = [state for state in prev_states.values() if state is not None]
+                if known:
+                    for pid, new_p in new_index.items():
+                        new_code = new_p.status.value if new_p.status else None
+                        if new_code is None:
+                            # 状态识别不出来（例如表格里写了「测试」）→ 没法播报，跳过
+                            continue
+                        prev = prev_states.get(pid)
+                        if prev is None or prev[0] != new_code:
+                            changes.append(new_p)
+            else:
                 for pid, new_p in new_index.items():
                     old_p = self._previous.get(pid)
                     if old_p is None:
@@ -161,6 +184,12 @@ class BackgroundRefresher:
                         # SheetRepo 重建 dict 时都会被重写为 fetched_at，不能
                         # 拿来当 diff 信号）
                         changes.append(new_p)
+            if changes:
+                log.info(
+                    "refresh: 检测到 %d 个状态变化（first_refresh=%s）：%s",
+                    len(changes), is_first_refresh,
+                    "、".join(p.project_id for p in changes[:20]),
+                )
             # 变化进待播队列：_previous 会被这次 refresh 消费掉，
             # 光靠「跟上次比」找不回来，必须先存下来。
             for p in changes:

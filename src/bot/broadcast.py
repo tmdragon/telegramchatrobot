@@ -19,6 +19,8 @@ trigger 语义（footer 文案来源）：
 from __future__ import annotations
 
 import asyncio
+import logging
+import time
 from datetime import datetime, timezone
 from typing import Any, Optional
 
@@ -32,6 +34,26 @@ from src.models.project import Mapping, Project
 from src.sheets.mapping_repo import MappingRepo
 from src.store.db import Store
 from src.web.cache import ProjectCache
+
+log = logging.getLogger(__name__)
+
+# 同一个群连续两条之间的最小间隔（秒）：Telegram 对同群有速率限制，
+# 多个项目同时播到同一个群时，太快会被 429。
+MIN_INTERVAL_PER_CHAT = 0.4
+# 「没有目标群」的变化最多重试几轮（映射可能还没写进表），超过就放弃并留痕。
+MAX_NO_TARGET_ATTEMPTS = 3
+
+
+class BroadcastError(Exception):
+    """播报链路上的失败（映射表读不到等）。**消息里不许带凭据。**"""
+
+
+def _retry_after(exc: BaseException) -> Optional[float]:
+    """从 Telegram 429 异常里取 retry_after（秒）；取不到返回 None。"""
+    value = getattr(exc, "retry_after", None)
+    if isinstance(value, (int, float)) and value > 0:
+        return float(value)
+    return None
 
 
 class BroadcastSvc:
@@ -60,6 +82,8 @@ class BroadcastSvc:
         # 内部管理群（与 admin_chat_id 私聊告警不同；这些群收所有项目的播报）
         self.admin_broadcast_chats: list[str] = list(admin_broadcast_chats or [])
         self.retry_delays = retry_delays
+        # 同群最小发送间隔：chat_id → 上次发送完成的时间戳
+        self._last_send_at: dict[str, float] = {}
 
     def _exceeded_threshold(self, project) -> bool:
         if project.status is None or project.status_changed_at is None:
@@ -69,17 +93,33 @@ class BroadcastSvc:
         return dwell_days > threshold
 
     async def _send_with_retry(self, chat_id: str | int, text: str) -> bool:
-        """返回 True = 成功，False = 全部重试失败。失败时把最后一个异常存在 self._last_send_error。"""
+        """返回 True = 成功，False = 全部重试失败。失败时把最后一个异常存在 self._last_send_error。
+
+        2026-12-09 之后补的两件事：
+        - **同群最小间隔**（:data:`MIN_INTERVAL_PER_CHAT`）：多个项目同时播到同一个群时
+          太快会被 Telegram 限流；
+        - **识别 429 的 retry_after**：按对方给的时间退避，而不是固定的 1/2/4 秒。
+        """
         last_error: Optional[BaseException] = None
+        key = str(chat_id)
         # 首发 + len(retry_delays) 次重试
         for attempt in range(len(self.retry_delays) + 1):
+            gap = time.monotonic() - self._last_send_at.get(key, 0.0)
+            if gap < MIN_INTERVAL_PER_CHAT:
+                await asyncio.sleep(MIN_INTERVAL_PER_CHAT - gap)
             try:
                 await self.bot_service.send_message(chat_id, text)
+                self._last_send_at[key] = time.monotonic()
                 return True
             except Exception as e:  # noqa: BLE001
                 last_error = e
+                self._last_send_at[key] = time.monotonic()
                 if attempt < len(self.retry_delays):
-                    await asyncio.sleep(self.retry_delays[attempt])
+                    delay = self.retry_delays[attempt]
+                    retry_after = _retry_after(e)
+                    if retry_after is not None:
+                        delay = max(delay, min(retry_after, 30.0))
+                    await asyncio.sleep(delay)
         self._last_send_error = last_error
         return False
 
@@ -108,8 +148,12 @@ class BroadcastSvc:
 
         try:
             mappings: list[Mapping] = await asyncio.to_thread(self.mapping_repo.load_all)
-        except Exception:  # noqa: BLE001
-            mappings = []
+        except Exception as exc:  # noqa: BLE001
+            # 2026-12-09 之前这里失败会退化成 mappings=[]，于是只发内部群、
+            # sent>0 被记成成功并出队 —— 客户群永久漏发。现在直接抛错，
+            # 让上层 requeue + 告警。
+            log.error("broadcast: 映射表读取失败 project=%s：%s", project.project_id, exc)
+            raise BroadcastError(f"映射表读取失败：{type(exc).__name__}") from exc
 
         enabled_mappings = {m.project_id: m for m in mappings if m.enabled}
         proj_mapping = enabled_mappings.get(project.project_id)
@@ -122,7 +166,11 @@ class BroadcastSvc:
                 targets.append((ac, None))
 
         if not targets:
-            return {"sent": 0, "skipped": 0, "failed": 0}
+            log.warning(
+                "broadcast: %s 没有可播报的目标群（映射缺失或未启用，也没有内部群）",
+                project.project_id,
+            )
+            return {"sent": 0, "skipped": 0, "failed": 0, "no_targets": True}
 
         sent = 0
         failed = 0
@@ -183,6 +231,11 @@ class BroadcastSvc:
                 ),
             )
 
+        log.info(
+            "broadcast: project=%s status=%s sent=%d failed=%d",
+            project.project_id,
+            project.status.value if project.status else "UNKNOWN", sent, failed,
+        )
         return {"sent": sent, "skipped": 0, "failed": failed}
 
     async def broadcast_pending_changes(self, refresher: Any) -> dict:
@@ -190,7 +243,9 @@ class BroadcastSvc:
 
         - 发送成功的 → 出队
         - 发送失败的 → 留在队列里，下一轮重试
-        - 没有目标群的 → 出队（没人可播，留着也没用）
+        - **没有目标群的** → 以前直接出队（静默丢）；现在最多重试
+          :data:`MAX_NO_TARGET_ATTEMPTS` 轮（映射可能还没写进表），
+          超过就放弃并写一条 broadcast_log 留痕。
 
         所有 refresh_now() 的调用方都该走这里：refresh_now() 会消费掉状态
         变化，任何一个调用方只播报自己关心的项目，其余项目的变化就被吃掉
@@ -201,31 +256,74 @@ class BroadcastSvc:
         for project in refresher.pending_changes.take():
             try:
                 result = await self.broadcast_project(project)
-            except Exception:  # noqa: BLE001
+            except Exception as exc:  # noqa: BLE001
                 failed += 1
-                refresher.pending_changes.requeue(project)
+                attempts = refresher.pending_changes.requeue(project)
+                log.warning(
+                    "broadcast: %s 播报抛错（%s），已放回队列（第 %d 次）",
+                    project.project_id, type(exc).__name__, attempts,
+                )
                 continue
             if result.get("sent", 0) > 0:
                 sent += 1
+                refresher.pending_changes.ack(project.project_id)
             elif result.get("failed", 0) > 0:
                 failed += 1
-                refresher.pending_changes.requeue(project)
-            # sent==0 且 failed==0 → 没有启用映射的目标群，出队不再重试
+                attempts = refresher.pending_changes.requeue(project)
+                log.warning(
+                    "broadcast: %s 发送失败，放回队列（第 %d 次）", project.project_id, attempts,
+                )
+            else:
+                # sent==0 且 failed==0 → 没有目标群：以前直接出队，现在留痕 + 有限重试
+                attempts = refresher.pending_changes.requeue(project)
+                if attempts >= MAX_NO_TARGET_ATTEMPTS:
+                    refresher.pending_changes.ack(project.project_id)
+                    log.error(
+                        "broadcast: %s 连续 %d 轮都没有可播报的目标群，放弃并留痕",
+                        project.project_id, attempts,
+                    )
+                    self.store.log_broadcast(
+                        project_id=project.project_id,
+                        chat_id="",
+                        status_code=project.status.value if project.status else "UNKNOWN",
+                        message_text="",
+                        sent_at=datetime.now(timezone.utc),
+                        success=False,
+                        error=f"没有可播报的目标群（映射缺失或未启用），重试 {attempts} 轮后放弃",
+                    )
+                else:
+                    log.warning(
+                        "broadcast: %s 没有可播报的目标群，第 %d 轮重试",
+                        project.project_id, attempts,
+                    )
         return {"sent": sent, "failed": failed}
 
     async def broadcast_project_now(
         self, refresher: Any, project: Project,
         *, trigger: BroadcastTrigger = BroadcastTrigger.STATUS_CHANGE,
     ) -> dict:
-        """立刻播报某个项目，并把它从待播队列里摘掉（失败则放回，下轮重试）。
+        """立刻播报某个项目；**播报成功才出队**（失败留在队列里，下轮重试）。
 
-        监测类任务用这个：既保证这个项目马上播出去，又不会跟
-        broadcast_pending_changes 重复播。
+        2026-12-09 之前这里是「先 ack 再播报」：播报一旦抛异常（在架监控那边还
+        被 `except Exception: pass` 吞掉），这个变化就永久丢了。
         """
-        refresher.pending_changes.ack(project.project_id)
-        result = await self.broadcast_project(project, trigger=trigger)
-        if result.get("failed", 0) > 0:
-            refresher.pending_changes.requeue(project)
+        try:
+            result = await self.broadcast_project(project, trigger=trigger)
+        except Exception as exc:  # noqa: BLE001
+            attempts = refresher.pending_changes.requeue(project)
+            log.exception(
+                "broadcast: %s 立即播报抛错，已放回队列（第 %d 次）",
+                project.project_id, attempts,
+            )
+            return {"sent": 0, "skipped": 0, "failed": 1}
+        if result.get("sent", 0) > 0 and result.get("failed", 0) == 0:
+            refresher.pending_changes.ack(project.project_id)
+        else:
+            attempts = refresher.pending_changes.requeue(project)
+            log.warning(
+                "broadcast: %s 立即播报未成功（sent=%s failed=%s），放回队列（第 %d 次）",
+                project.project_id, result.get("sent"), result.get("failed"), attempts,
+            )
         return result
 
     async def broadcast_internal_only(self, project: Project) -> dict:
@@ -338,8 +436,12 @@ class BroadcastSvc:
         # mapping_repo.load_all 同步 gspread → to_thread
         try:
             mappings: list[Mapping] = await asyncio.to_thread(self.mapping_repo.load_all)
-        except Exception:  # noqa: BLE001
-            mappings = []  # 整段失败视为无可播报
+        except Exception as exc:  # noqa: BLE001
+            # 以前这里失败会退化成 mappings=[]，于是每个项目都只发内部群并被记成成功 ——
+            # 客户群整轮漏发。现在直接放弃这一轮（不假装成功）。
+            log.error("broadcast_all: 映射表读取失败，本轮不播报：%s", exc)
+            return {"sent": 0, "skipped": 0, "failed": 0, "dryrun": dryrun,
+                    "error": f"映射表读取失败：{type(exc).__name__}"}
 
         # project_id → enabled mapping 索引
         enabled_mappings = {m.project_id: m for m in mappings if m.enabled}

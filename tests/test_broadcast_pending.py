@@ -10,7 +10,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from src.bot.broadcast import BroadcastSvc
+from src.bot.broadcast import MAX_NO_TARGET_ATTEMPTS, BroadcastSvc
 from src.models.project import Mapping, Project
 from src.models.status import StatusCode
 from src.web.cache import ProjectCache
@@ -88,23 +88,37 @@ async def test_failed_broadcast_stays_in_queue_for_retry():
 
 
 @pytest.mark.asyncio
-async def test_no_target_group_drops_the_change():
-    """没有启用映射的目标群 → 出队，不再无限重试"""
+async def test_no_target_group_is_retried_then_dropped_with_a_trace():
+    """没有启用映射的目标群 → **有限重试**后出队并留痕（2026-12-09 之前是静默出队）。
+
+    映射可能只是还没写进表，所以先重试几轮；超过上限才放弃，并写一条
+    success=0 的 broadcast_log，排查「为什么没播报」时查得到。
+    """
     async def _ok(chat_id, text):
         pass
 
     bot_service = MagicMock()
     bot_service.send_message = AsyncMock(side_effect=_ok)
+    store = MagicMock()
     # 空的 mapping 列表 → 没有目标群
     svc = _svc(bot_service, _mapping_repo(project_ids=()))
+    svc.store = store
 
     refresher = _FakeRefresher()
     refresher.pending_changes.add(_project("PRJ-001"))
 
+    for _ in range(MAX_NO_TARGET_ATTEMPTS - 1):
+        result = await svc.broadcast_pending_changes(refresher)
+        assert result["sent"] == 0
+        assert result["failed"] == 0
+        assert [p.project_id for p in refresher.pending_changes.peek()] == ["PRJ-001"]
+
     result = await svc.broadcast_pending_changes(refresher)
     assert result["sent"] == 0
-    assert result["failed"] == 0
-    assert refresher.pending_changes.peek() == []
+    assert refresher.pending_changes.peek() == []          # 超过上限才放弃
+    store.log_broadcast.assert_called()
+    assert store.log_broadcast.call_args.kwargs["success"] is False
+    assert "没有可播报的目标群" in store.log_broadcast.call_args.kwargs["error"]
 
 
 @pytest.mark.asyncio
