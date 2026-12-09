@@ -4,11 +4,13 @@
 
 锁住的场景：
 1. 非 admin（含客户）发的指令被忽略，且**没有任何消息**、不碰表格、不发构建；
-2. admin 在 A 群改 A 群的项目 → 状态「等待AAB包」+ 发起构建 + 同群回执 + 审计；
+2. admin 在 A 群改 A 群的项目 → **先成功发起构建**才写「等待AAB包」+ 同群回执 + 审计；
 3. admin 在 A 群改 B 群的项目 → 匹配不到（不在本群的一律不许匹配），不发构建；
-4. 写状态失败 → 告警管理员、状态不变、不假装成功；
+4. 请求已发起但写状态失败 → 告警管理群、状态不变、本地仍有构建记录（轮询接得住）；
 5. 写完后下一轮 refresh 不再把它当变化（不重复播报）；
-6. 构建请求失败（403）→ 状态仍是「等待AAB包」、告警管理员、回执说明失败；
+6. 构建请求失败（403）→ **状态保持「对方验收中」**、不写表、不进播报队列、
+   告警管理群（带完整 detail）、客户群回执不含任何对方报错；
+6b. 请求失败后用户可以重发指令（= 新的一次尝试）；上次其实发出去了则领养不重发；
 7. 409 → 领养，不重发；
 8. 状态前置校验：只有「对方验收中」能改；模糊匹配规则不变。
 """
@@ -27,7 +29,7 @@ from src.bot.status_command import (
     resolve_project_id,
 )
 from src.bot.status_command import test_pass_cmd as handle_test_pass
-from src.gp_packer_errors import GpPackerAuthError, GpPackerConflict
+from src.gp_packer_errors import GpPackerAuthError, GpPackerConflict, GpPackerError
 from src.models.project import Field, Mapping, Project, SheetView
 from src.models.status import StatusCode
 from src.store.bot_build import BotBuildStore
@@ -120,6 +122,22 @@ class _Bot:
         self.alerts.append((str(chat_id), text))
 
 
+ADMIN_GROUP = "-1004465951132"      # 内部管理群（scheduler.yaml 的 admin_broadcast_chats）
+
+
+class _App:
+    """假的 FastAPI app：只提供 admin_targets() / _send_alert() 用得到的 state。"""
+
+    def __init__(self, bot):
+        self.state = SimpleNamespace(
+            admin_broadcast_chats=[ADMIN_GROUP],
+            admin_chat_id=ADMIN_ID,
+            bot_service=bot,
+            notify_log=None,
+            notify_dedup_window_seconds=600,
+        )
+
+
 class _GpClient:
     """假的 gp-packer：只记录调用，不发任何真实请求。"""
 
@@ -157,13 +175,15 @@ def _mapping(pid: str, chat_id: str, enabled: bool = True) -> Mapping:
 
 def _context(*, mappings, sheet_repo=None, store=None, refresher=None, cache=None,
              gp_client=None, bot_build_store=None):
+    bot = _Bot()
     return SimpleNamespace(bot_data={
+        "app": _App(bot),
         "admin_chat_id": ADMIN_ID,
         "cache": cache if cache is not None else _cache_with(_project()),
         "store": store or _Store(),
         "mapping_repo": _MappingRepo(mappings),
         "sheet_repo": sheet_repo or _SheetRepo(),
-        "bot_service": _Bot(),
+        "bot_service": bot,
         "refresher": refresher,
         "gp_packer_client": gp_client if gp_client is not None else _GpClient(),
         "bot_build_store": bot_build_store,
@@ -242,6 +262,27 @@ async def test_admin_in_group_a_sets_waiting_aab_and_triggers_build(tmp_path):
     assert context.bot_data["bot_service"].alerts == []
 
 
+@pytest.mark.asyncio
+async def test_missing_status_changed_at_still_triggers_build(tmp_path):
+    """快照里没有状态时间（status_changed_at=None）时不能炸，幂等键退回「当前时间」。"""
+    project = _project()
+    project.status_changed_at = None
+    cache = _cache_with(project)
+    sheet_repo = _SheetRepo()
+    gp = _GpClient()
+    build_store = _build_store(tmp_path)
+    context = _context(mappings=[_mapping(PID, GROUP_A)], sheet_repo=sheet_repo,
+                       store=_Store(), cache=cache, gp_client=gp, bot_build_store=build_store)
+    update = _Update(text=f"/测试通过 {PID}", user_id=ADMIN_ID, chat_id=GROUP_A)
+
+    await handle_test_pass(update, context)
+
+    assert len(gp.calls) == 1
+    rows = build_store.list_open()
+    assert len(rows) == 1 and rows[0].build_key.startswith(f"bot:{PID}:")
+    assert "已发起打 AAB" in update.message.replies[0]
+
+
 # ---------- 3. 跨群：匹配不到，且不发构建 ----------
 
 @pytest.mark.asyncio
@@ -260,7 +301,7 @@ async def test_admin_in_group_a_cannot_change_group_b_project(tmp_path):
     assert "本群没有匹配" in update.message.replies[0]
 
 
-# ---------- 4. 写状态失败：告警 + 状态不变 + 不发构建 ----------
+# ---------- 4. 请求已发起但写状态失败：告警 + 状态不变 + 本地仍有构建记录 ----------
 
 @pytest.mark.asyncio
 async def test_write_failure_alerts_admin_and_keeps_status(tmp_path):
@@ -268,19 +309,25 @@ async def test_write_failure_alerts_admin_and_keeps_status(tmp_path):
     cache = _cache_with(project)
     store = _Store()
     gp = _GpClient()
+    build_store = _build_store(tmp_path)
     context = _context(mappings=[_mapping(PID, GROUP_A)],
                        sheet_repo=_SheetRepo(fail=True), store=store, cache=cache,
-                       gp_client=gp, bot_build_store=_build_store(tmp_path))
+                       gp_client=gp, bot_build_store=build_store)
     update = _Update(text=f"/测试通过 {PID}", user_id=ADMIN_ID, chat_id=GROUP_A)
 
     await handle_test_pass(update, context)
 
-    assert project.status is StatusCode.CLIENT_REVIEW
-    assert store.states == [] and store.audits == []
-    assert gp.calls == []                                  # 状态没改成，就不该去打包
-    assert "失败" in update.message.replies[0] and "未改动" in update.message.replies[0]
+    assert project.status is StatusCode.CLIENT_REVIEW      # 状态没动
+    assert store.states == [] and store.audits == []       # 不写本地快照、不写审计
+    assert len(gp.calls) == 1                              # 请求已经发出去了（顺序：先发请求）
+    # 「对方有构建、本地无记录」不允许：构建记录必须在库里，轮询 job 才接得住
+    assert len(build_store.list_open()) == 1
+    reply = update.message.replies[0]
+    assert "打 AAB 请求这次没发成功" in reply and "未改动" in reply
     alerts = context.bot_data["bot_service"].alerts
-    assert len(alerts) == 1 and alerts[0][0] == str(ADMIN_ID)
+    assert len(alerts) == 1
+    assert alerts[0][0] == ADMIN_GROUP                     # 告警落到管理群，不是私聊
+    assert "状态写回失败" in alerts[0][1] and "build_id=12" in alerts[0][1]
 
 
 # ---------- 5. 写完不重复播报 ----------
@@ -318,29 +365,96 @@ async def test_build_request_failure_keeps_status_and_alerts(tmp_path):
     project = _project()
     cache = _cache_with(project)
     store = _Store()
+    sheet_repo = _SheetRepo()
     gp = _GpClient(error=GpPackerAuthError(
         "forbidden", status=403, detail="builds not allowed for this appid"))
     build_store = _build_store(tmp_path)
-    context = _context(mappings=[_mapping(PID, GROUP_A)], store=store, cache=cache,
-                       gp_client=gp, bot_build_store=build_store)
+    context = _context(mappings=[_mapping(PID, GROUP_A)], sheet_repo=sheet_repo,
+                       store=store, cache=cache, gp_client=gp, bot_build_store=build_store)
     update = _Update(text=f"/测试通过 {PID}", user_id=ADMIN_ID, chat_id=GROUP_A)
 
     await handle_test_pass(update, context)
 
-    # 状态已经写成「等待AAB包」，不回滚
-    assert project.status is TARGET_STATUS
-    assert (PID, "WAITING_AAB") in store.states
-    # 只发了一次构建请求，不重试
+    # 请求没发成功 → **状态保持「对方验收中」**：不写表、不写本地快照、不写审计
+    assert project.status is StatusCode.CLIENT_REVIEW
+    assert project.status_raw == "对方验收中"
+    assert sheet_repo.calls == []
+    assert store.states == [] and store.audits == []
+    # 只发了一次构建请求，不自动重试
     assert len(gp.calls) == 1
-    # 回执说明失败，不假装成功
+    # **客户群回执里绝不能出现对方的 detail / HTTP 状态码 / 授权信息**
     reply = update.message.replies[0]
-    assert "发起打 AAB 失败" in reply and "builds not allowed for this appid" in reply
-    # 告警管理员
+    assert "403" not in reply
+    assert "builds not allowed" not in reply
+    assert "forbidden" not in reply.lower()
+    assert "grant" not in reply.lower()
+    assert "HTTP" not in reply
+    assert PID in reply
+    assert "打 AAB 请求这次没发成功" in reply and "已通知管理员" in reply and "未改动" in reply
+    assert "等待AAB包" not in reply
+    # 完整 detail 只进**管理群**告警（不是私聊）
     alerts = context.bot_data["bot_service"].alerts
-    assert len(alerts) == 1 and "发起 AAB 构建失败" in alerts[0][1]
-    # 失败记录落库（已处置，不留 open）
+    assert len(alerts) == 1
+    assert alerts[0][0] == ADMIN_GROUP
+    assert "builds not allowed for this appid" in alerts[0][1]
+    # 失败记录落库（已处置，不留 open）；幂等键用的是**变更之前**的状态时间
+    episode = datetime(2026, 12, 9, 8, 0, tzinfo=timezone.utc)
+    failed = build_store.get(f"bot:{PID}:{episode.isoformat()}")
+    assert failed is not None and failed.status == "request_failed"
     assert build_store.list_open() == []
-    assert build_store.get(f"bot:{PID}:{project.status_changed_at.isoformat()}") is not None
+
+
+@pytest.mark.asyncio
+async def test_build_request_failure_can_be_resent_by_the_user(tmp_path):
+    """请求失败后状态没动 → 用户处理完可以直接再发一次指令（= 新的一次尝试）。"""
+    project = _project()
+    cache = _cache_with(project)
+    sheet_repo = _SheetRepo()
+    gp = _GpClient(error=GpPackerAuthError("forbidden", status=403, detail="no builds grant"))
+    build_store = _build_store(tmp_path)
+    context = _context(mappings=[_mapping(PID, GROUP_A)], sheet_repo=sheet_repo,
+                       store=_Store(), cache=cache, gp_client=gp, bot_build_store=build_store)
+
+    await handle_test_pass(_Update(text=f"/测试通过 {PID}", user_id=ADMIN_ID,
+                                   chat_id=GROUP_A), context)
+    assert sheet_repo.calls == []
+
+    # 管理员处理完（这里把 mock 换成成功）→ 用户重发同一条指令
+    gp._error = None
+    update = _Update(text=f"/测试通过 {PID}", user_id=ADMIN_ID, chat_id=GROUP_A)
+    await handle_test_pass(update, context)
+
+    assert len(gp.calls) == 2                              # 第二次真的又发了一次
+    assert sheet_repo.calls == [("ss1", "工作表1", 7, 6, SHEET_VALUE)]
+    assert project.status is TARGET_STATUS
+    assert "已发起打 AAB" in update.message.replies[0]
+    rows = build_store.list_for_project(PID)
+    assert len(rows) == 2                                   # 两次尝试各一条记录
+    assert rows[0].status == "request_failed"
+    assert rows[1].build_key.endswith("~2") and rows[1].build_id == 12
+
+
+@pytest.mark.asyncio
+async def test_resend_adopts_a_running_build_instead_of_sending_again(tmp_path):
+    """上次请求其实发出去了（网络超时被判失败）→ 重发时领养在跑的构建，不重复发。"""
+    project = _project()
+    cache = _cache_with(project)
+    sheet_repo = _SheetRepo()
+    gp = _GpClient(error=GpPackerError("request failed: ReadTimeout", status=None))
+    build_store = _build_store(tmp_path)
+    context = _context(mappings=[_mapping(PID, GROUP_A)], sheet_repo=sheet_repo,
+                       store=_Store(), cache=cache, gp_client=gp, bot_build_store=build_store)
+    await handle_test_pass(_Update(text=f"/测试通过 {PID}", user_id=ADMIN_ID,
+                                   chat_id=GROUP_A), context)
+
+    gp._error = None
+    gp._builds = [{"id": 77, "appid": PID, "status": "running"}]
+    update = _Update(text=f"/测试通过 {PID}", user_id=ADMIN_ID, chat_id=GROUP_A)
+    await handle_test_pass(update, context)
+
+    assert len(gp.calls) == 1                              # 没有第二次 POST
+    assert "已领养" in update.message.replies[0] and "build_id=77" in update.message.replies[0]
+    assert sheet_repo.calls == [("ss1", "工作表1", 7, 6, SHEET_VALUE)]
 
 
 @pytest.mark.asyncio

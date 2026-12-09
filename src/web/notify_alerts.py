@@ -28,6 +28,16 @@ ALERT_PREFIX_UNMATCHED = "alert:unmatched:"
 ALERT_PREFIX_AD_CONFLICT = "alert:ad-conflict:"
 ALERT_PREFIX_GP_NOTIFY = "alert:gp-notify:"
 ALERT_PREFIX_STATUS_WRITE = "alert:status-write:"
+ALERT_PREFIX_BOT = "alert:bot:"
+
+
+async def send_admin_alert(app, text: str, *, key: str = "") -> list[str]:
+    """通用管理员告警：走 :func:`admin_targets`（**管理群优先**，回退管理员私聊）+ 去重。
+
+    群指令「测试通过」链路（写状态失败 / 发起构建失败 / 构建成功但状态没写回）都用它，
+    保证告警落到管理群而不是只发管理员私聊。返回实际送达的 chat_id。
+    """
+    return await _send_alert(app, text, key=key or (ALERT_PREFIX_BOT + text[:120]))
 
 
 def admin_targets(app) -> list[str]:

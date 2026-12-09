@@ -129,18 +129,18 @@ def _status_text(project) -> str:
 
 
 async def _alert_admin(context, text: str) -> None:
-    """写失败时告警管理员私聊（不进客户群）。告警本身失败不影响主流程。"""
+    """告警**管理群**（走 ``notify_alerts.send_admin_alert`` → ``admin_targets()``，
+    管理群优先、回退私聊、带去重）。告警本身失败不影响主流程。"""
+    app = context.bot_data.get("app")
+    if app is None:
+        log.warning("status_command: 没有 app，无法告警管理群：%s", text)
+        return
     try:
-        from src.bot.notifications import notify_admin
-        from src.bot.templates import escape_markdown_v2
+        from src.web.notify_alerts import send_admin_alert
 
-        await notify_admin(
-            context.bot_data["bot_service"],
-            context.bot_data.get("admin_chat_id", 0),
-            escape_markdown_v2(text),
-        )
+        await send_admin_alert(app, text)
     except Exception:  # noqa: BLE001
-        log.exception("status_command: 管理员告警发送失败：%s", text)
+        log.exception("status_command: 管理群告警发送失败：%s", text)
 
 
 def _find_status_cell(project):
@@ -243,24 +243,39 @@ async def test_pass_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
         await message.reply_text("❌ 后台写表通道不可用，状态未改动。")
         return
 
-    # 3) 写表格（与后台内联编辑同一套：update_cell + 写后校验）
+    # 3) 先向 gp-packer 发起打 AAB —— **成功发起（拿到 build_id / 409 领养）才写状态**
+    #    （用户 2026-12-09 口径：请求没发成功 → 状态保持「对方验收中」，不写表、
+    #     不改本地快照、不进播报队列，只告警管理群 + 结构化日志。）
+    #    幂等键用**本次变更之前**的状态时间（进入「对方验收中」的那一刻），
+    #    这样同一次「验收中」里无论指令被触发几次，构建键都一样、不会重复发起构建。
     spreadsheet_id, sheet_name, row, col = cell
+    store = context.bot_data["store"]
+    now = datetime.now(timezone.utc)
+    episode_at = project.status_changed_at or now
+    result = await _trigger_aab_build(context, project_id, episode_at)
+    if not result["ok"]:
+        # 对方返回的 detail / HTTP 状态码 / 授权信息只进管理群告警与结构化日志
+        # （trigger_build 里已经告警 + log.error），客户群只有这一句固定文案。
+        await message.reply_text(f"⚠ {project_id} {_BUILD_FAILED_LINE}")
+        return
+
+    # 4) 写表格（与后台内联编辑同一套：update_cell + 写后校验）
     try:
         verified = await asyncio.to_thread(
             sheet_repo.update_cell, spreadsheet_id, sheet_name, row, col, SHEET_VALUE,
         )
     except Exception as exc:  # noqa: BLE001
-        log.exception("status_command: 写状态失败 project=%s", project_id)
+        log.exception("status_command: 写状态失败 project=%s（打 AAB 已发起 build_id=%s）",
+                      project_id, result["build_id"])
         await _alert_admin(
             context,
-            f"⚠ 测试通过指令写状态失败：project={project_id} {type(exc).__name__}，状态未改动",
+            f"⚠ 测试通过：{project_id} 打 AAB 已发起（build_id={result['build_id']}），"
+            f"但状态写回失败 {type(exc).__name__}，状态未改动（仍为「{old_text}」）",
         )
-        await message.reply_text("❌ 写状态失败，状态未改动（已通知管理员）。")
+        await message.reply_text(f"⚠ {project_id} {_BUILD_FAILED_LINE}")
         return
 
-    # 4) 同步内存态 + 持久化（不回播报：回执就是这条消息）
-    now = datetime.now(timezone.utc)
-    store = context.bot_data["store"]
+    # 5) 同步内存态 + 持久化（不回播报：回执就是这条消息）
     cache.update_field_value(project_id, spreadsheet_id, sheet_name, row, col, verified)
     project.status = TARGET_STATUS
     project.status_raw = verified
@@ -273,7 +288,7 @@ async def test_pass_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
         # 只同步快照、不进待播队列 → 下一次 refresh 的 diff 不会再播一遍
         refresher.sync_status_silently(project)
 
-    # 5) 审计：谁 / 哪个群 / 项目 / 原状态 → 新状态 / 时间
+    # 6) 审计：谁 / 哪个群 / 项目 / 原状态 → 新状态 / 时间
     store.append_review_audit(
         ReviewAudit(
             str(uuid4()), f"bot:{project_id}", "telegram", "bot_status_change",
@@ -282,10 +297,13 @@ async def test_pass_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
         )
     )
 
-    # 6) 向 gp-packer 发起打 AAB（状态已经是「等待AAB包」；失败只告警 + 记日志，不回滚状态）
-    build_line = await _trigger_aab_build(context, project_id, now)
-
     # 7) 回执（同群，纯文本：编号里的 - 是 MarkdownV2 保留字符）
+    adopted = "（对方已有构建在跑，已领养）" if result.get("adopted") else ""
+    if result.get("build_id") is None:
+        # 复用了一条「已发起但还没记到 build_id」的记录（崩溃窗口）：结果由轮询 job 接手
+        build_line = "▸ 打 AAB 已发起（结果由后台轮询接手）"
+    else:
+        build_line = f"▸ 已发起打 AAB（build_id={result['build_id']}）{adopted}"
     await message.reply_text(
         f"✅ {project_id} 状态已更新\n"
         f"▸ 原状态：{old_text}\n"
@@ -294,28 +312,34 @@ async def test_pass_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
     )
 
 
-async def _trigger_aab_build(context, project_id: str, changed_at) -> str:
-    """发起 AAB 构建，返回回执里那一行文案。**任何失败都不抛、不回滚状态。**"""
+# 客户群回执里**绝不能**出现对方返回的 detail / HTTP 状态码 / 授权信息 —— 那些只进
+# 管理群告警和结构化日志。请求没发成功 / 状态没写成功统一用这一句。
+_BUILD_FAILED_LINE = "打 AAB 请求这次没发成功，已通知管理员，项目状态未改动"
+
+
+async def _trigger_aab_build(context, project_id: str, episode_at) -> dict:
+    """向 gp-packer 发起 AAB 构建，返回 ``trigger_build`` 的结果字典。
+
+    **任何失败都不抛**：调用方按 ``result["ok"]`` 决定写不写状态
+    （口径：没发成功 → 状态保持「对方验收中」不动）。
+    """
     gp_client = context.bot_data.get("gp_packer_client")
     bot_build_store = context.bot_data.get("bot_build_store")
     callback_base = context.bot_data.get("review_callback_base_url") or ""
     if gp_client is None or bot_build_store is None or not callback_base:
-        message = "未配置 gp-packer 或回调地址，未发起打 AAB"
-        log.error("status_command: %s %s", project_id, message)
-        await _alert_admin(context, f"⚠ 测试通过：{project_id} {message}")
-        return f"⚠ {message}（已通知管理员）"
+        detail = "未配置 gp-packer 或回调地址，未发起打 AAB"
+        log.error("status_command: %s %s", project_id, detail)
+        await _alert_admin(context, f"⚠ 测试通过：{project_id} {detail}（状态未改动）")
+        return {"ok": False, "build_id": None, "adopted": False, "error": detail,
+                "status": "not_configured", "reused": False}
 
     from src.bot.build_trigger import trigger_build
 
     async def _alert(text: str) -> None:
         await _alert_admin(context, text)
 
-    result = await trigger_build(
+    return await trigger_build(
         gp_client=gp_client, store=bot_build_store, callback_base=callback_base,
         project_id=project_id, appid=project_id,          # appid = 项目编号原样（与建项目通知一致）
-        changed_at=changed_at, alert_admin=_alert,
+        changed_at=episode_at, alert_admin=_alert,
     )
-    if result["ok"]:
-        adopted = "（对方已有构建在跑，已领养）" if result.get("adopted") else ""
-        return f"▸ 已发起打 AAB（build_id={result['build_id']}）{adopted}"
-    return f"⚠ 发起打 AAB 失败：{result['error']}（已通知管理员，状态保持「{SHEET_VALUE}」）"

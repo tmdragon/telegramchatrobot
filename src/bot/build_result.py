@@ -26,6 +26,9 @@ log = logging.getLogger(__name__)
 MAX_POLLS_PER_RUN = 3
 # 超过这个时长还没终态：告警 + 标记已处置（不自动重试）。
 BUILD_TIMEOUT_SECONDS = 1800
+# 「已落记录但还没拿到 build_id」的宽限：这段时间内先尝试从对方构建列表里领养，
+# 领养不到再等；超过就告警并标记已处置（**不重发请求**）。
+ADOPT_GRACE_SECONDS = 300
 
 
 def apply_result(store: BotBuildStore, row: BotBuild, payload: dict) -> BotBuild:
@@ -45,10 +48,32 @@ async def process_open_builds(
 ) -> dict:
     """处理还没处置的构建记录。返回 ``{"polled", "succeeded", "failed", "timeout"}``。"""
     reference = now or datetime.now(timezone.utc)
-    stats = {"polled": 0, "succeeded": 0, "failed": 0, "timeout": 0}
+    stats = {"polled": 0, "succeeded": 0, "failed": 0, "timeout": 0, "adopted": 0}
     for row in store.list_open(limit=MAX_POLLS_PER_RUN):
         if row.build_id is None:
-            # 请求就失败了的记录（已 consumed）不会走到这里；防御性兜底。
+            # 发起请求**之前**就落了记录（见 build_trigger）：如果进程在 POST 之后崩了，
+            # 这里先把对方那边已经在跑的构建领养回来 —— 绝不重发请求。
+            if row.status == "requested":
+                adopted = await _adopt_running(gp_client, row.appid)
+                if adopted is not None:
+                    row.build_id = adopted.get("id")
+                    row.status = build_status(adopted) or "queued"
+                    row.adopted = True
+                    row.result_received = build_status(adopted) in BUILD_TERMINAL_STATUSES
+                    store.save(row)
+                    stats["adopted"] += 1
+                    log.warning("bot-build: %s 没记到 build_id，已领养对方构建 build_id=%s",
+                                row.build_key, row.build_id)
+                    continue
+                if _age_seconds(row, reference) > ADOPT_GRACE_SECONDS:
+                    stats["timeout"] += 1
+                    await _alert(alert_admin, row, "发起构建后没拿到 build_id，且对方没有在跑的构建")
+                    log.error("bot-build: %s 发起后未拿到 build_id（%ds），不自动重发",
+                              row.build_key, ADOPT_GRACE_SECONDS)
+                    row.consumed = True
+                    store.save(row)
+                continue
+            # 其它没有 build_id 的记录（例如请求就失败了的）不会走到这里；防御性兜底。
             row.consumed = True
             store.save(row)
             continue
@@ -69,7 +94,7 @@ async def process_open_builds(
         if row.result_received:
             if row.status == "succeeded":
                 stats["succeeded"] += 1
-                await _on_success(app, row)
+                await _on_success(app, row, alert_admin)
             else:
                 stats["failed"] += 1
                 await _alert(alert_admin, row, f"构建{row.status or '失败'}")
@@ -78,6 +103,16 @@ async def process_open_builds(
             row.consumed = True
             store.save(row)
     return stats
+
+
+async def _adopt_running(gp_client, appid: str) -> Optional[dict]:
+    """从对方构建列表里找该 appid 最新的一条（用于「POST 发出去了但没记到 id」）。"""
+    try:
+        builds = await gp_client.list_builds()
+    except GpPackerError:
+        return None
+    candidates = [b for b in builds if str(b.get("appid") or "").lower() == appid.lower()]
+    return candidates[0] if candidates else None
 
 
 async def _poll(gp_client, row: BotBuild) -> Optional[dict]:
@@ -97,14 +132,28 @@ async def _poll(gp_client, row: BotBuild) -> Optional[dict]:
     return payload
 
 
-async def _on_success(app, row: BotBuild) -> None:
-    """构建成功 → 状态改「等待提审」+ 按现有规则播报。"""
+async def _on_success(app, row: BotBuild, alert_admin=None) -> None:
+    """构建成功 → 状态改「等待提审」+ 按现有规则播报。
+
+    **状态写回失败必须告警**（成功构建但状态没改，是最需要人介入的情况之一）：
+    告警走调用方传进来的 ``alert_admin``（管理群优先），不能再静默。
+    """
     result = await set_project_status(
         app, row.project_id, value=STATUS_WAITING_SUBMIT, actor="bot-build",
     )
     if not result.ok:
-        log.error("bot-build: %s 构建成功但状态写回失败：%s（不播报）", row.build_key, result.error)
-        await _alert(None, row, f"构建成功但状态写回失败：{result.error}")
+        log.error("bot-build: %s 构建成功但状态写回失败：%s（不播报）",
+                  row.build_key, result.error)
+        # 这里不能套用 _alert 的「状态留在等待AAB包」尾巴：写表失败时状态可能还停在
+        # 「对方验收中」，所以单独发一条准确的告警。
+        if alert_admin is not None:
+            try:
+                await alert_admin(
+                    f"⚠ AAB 构建成功但状态写回失败：project={row.project_id} "
+                    f"{result.error}（请人工核对表格状态，本次不播报）"
+                )
+            except Exception:  # noqa: BLE001 —— 告警失败不影响主流程
+                log.exception("bot-build: 管理群告警发送失败（%s）", row.build_key)
         return
     log.info("bot-build: %s 构建成功，状态已改成「%s」", row.build_key, STATUS_WAITING_SUBMIT)
     refresher = getattr(app.state, "refresher", None)

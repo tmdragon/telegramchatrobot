@@ -25,14 +25,13 @@ def add_bot_build_job(
     from src.bot.build_result import process_open_builds
 
     async def _alert(text: str) -> None:
-        """告警管理员私聊（不进客户群）。"""
-        if bot_service is None or not admin_chat_id:
-            log.warning("bot-build: 没有告警通道：%s", text)
-            return
-        from src.bot.notifications import notify_admin
-        from src.bot.templates import escape_markdown_v2
+        """告警**管理群**：走 ``notify_alerts.send_admin_alert`` → ``admin_targets()``。"""
+        from src.web.notify_alerts import send_admin_alert
 
-        await notify_admin(bot_service, int(admin_chat_id), escape_markdown_v2(text))
+        try:
+            await send_admin_alert(app, text)
+        except Exception:  # noqa: BLE001 —— 告警失败不能连累轮询
+            log.exception("bot-build: 管理群告警发送失败：%s", text)
 
     async def _run() -> None:
         try:

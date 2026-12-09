@@ -109,6 +109,18 @@ class BotBuildStore:
             conn.commit()
         return build
 
+    def list_for_project(self, project_id: str) -> list[BotBuild]:
+        """某个项目的全部构建记录（按发起时间升序）。
+
+        用来判断「本次验收周期里已经试过几次」——请求失败后用户可以重发指令，
+        每次重发是一条新的记录（构建键带 ``~N`` 后缀），不会覆盖旧记录。
+        """
+        with self._conn() as conn:
+            rows = conn.execute(
+                "SELECT * FROM bot_build WHERE project_id = ? ORDER BY requested_at", (project_id,)
+            ).fetchall()
+        return [self._row_to_build(r) for r in rows]
+
     def list_open(self, limit: int = 10) -> list[BotBuild]:
         """还没处置完的记录（回调没到、或到了还没消费）。"""
         with self._conn() as conn:

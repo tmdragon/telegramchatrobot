@@ -129,6 +129,8 @@ def create_app(
                 bot_service._app.bot_data["review_callback_base_url"] = (
                     getattr(cfg, "review_callback_base_url", "") or ""
                 )
+                # 告警要走 notify_alerts.admin_targets()（管理群优先），需要 app 本身
+                bot_service._app.bot_data["app"] = app
                 # 3) 启动 polling（handlers 已注册）
                 await bot_service.start_polling()
             except Exception as e:  # noqa: BLE001
