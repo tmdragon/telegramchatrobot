@@ -106,12 +106,22 @@ async def process_open_builds(
 
 
 async def _adopt_running(gp_client, appid: str) -> Optional[dict]:
-    """从对方构建列表里找该 appid 最新的一条（用于「POST 发出去了但没记到 id」）。"""
+    """从对方构建列表里找该 appid **还在跑**（非终态）的最新一条。
+
+    只认非终态：对方列表里上一轮留下的 ``succeeded`` / ``failed`` / ``canceled``
+    绝不能当成本轮的结果 —— 否则会把状态误改成「等待提审」并向客户群误播报
+    （2026-12-09 复核发现）。口径与 ``build_trigger._adopt(only_running=True)`` 一致。
+    领养不到就返回 None：调用方按「宽限 + 告警 + 标记已处置」处理，**绝不重发请求**。
+    """
     try:
         builds = await gp_client.list_builds()
     except GpPackerError:
         return None
-    candidates = [b for b in builds if str(b.get("appid") or "").lower() == appid.lower()]
+    candidates = [
+        b for b in builds
+        if str(b.get("appid") or "").lower() == appid.lower()
+        and build_status(b) not in BUILD_TERMINAL_STATUSES
+    ]
     return candidates[0] if candidates else None
 
 

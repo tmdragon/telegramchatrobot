@@ -99,16 +99,20 @@ class _SheetRepo:
 
 
 class _Store:
-    def __init__(self):
+    def __init__(self, *, project_state=None):
         self.audits: list = []
         self.statuses: list[tuple] = []
         self.states: list[tuple] = []
+        self.project_state = project_state      # (status_code, status_changed_at, ...)
 
     def record_status(self, project_id, code, at):
         self.statuses.append((project_id, code))
 
     def upsert_project_state(self, project_id, code, at, **kw):
         self.states.append((project_id, code))
+
+    def get_project_state(self, project_id):
+        return self.project_state
 
     def append_review_audit(self, audit):
         self.audits.append(audit)
@@ -264,7 +268,7 @@ async def test_admin_in_group_a_sets_waiting_aab_and_triggers_build(tmp_path):
 
 @pytest.mark.asyncio
 async def test_missing_status_changed_at_still_triggers_build(tmp_path):
-    """快照里没有状态时间（status_changed_at=None）时不能炸，幂等键退回「当前时间」。"""
+    """快照里没有状态时间（status_changed_at=None）时不能炸。"""
     project = _project()
     project.status_changed_at = None
     cache = _cache_with(project)
@@ -281,6 +285,58 @@ async def test_missing_status_changed_at_still_triggers_build(tmp_path):
     rows = build_store.list_open()
     assert len(rows) == 1 and rows[0].build_key.startswith(f"bot:{PID}:")
     assert "已发起打 AAB" in update.message.replies[0]
+
+
+@pytest.mark.asyncio
+async def test_episode_falls_back_to_persisted_project_state(tmp_path):
+    """F3：内存快照缺状态时间时，幂等键取**本地持久化快照**里的时间 —— 两次指令键相同。"""
+    persisted = datetime(2026, 12, 9, 8, 0, tzinfo=timezone.utc)
+    project = _project()
+    project.status_changed_at = None
+    cache = _cache_with(project)
+    gp = _GpClient(error=GpPackerAuthError("forbidden", status=403, detail="no builds grant"))
+    build_store = _build_store(tmp_path)
+    context = _context(mappings=[_mapping(PID, GROUP_A)], sheet_repo=_SheetRepo(),
+                       store=_Store(project_state=("CLIENT_REVIEW", persisted, None, None)),
+                       cache=cache, gp_client=gp, bot_build_store=build_store)
+
+    await handle_test_pass(_Update(text=f"/测试通过 {PID}", user_id=ADMIN_ID,
+                                   chat_id=GROUP_A), context)
+    await handle_test_pass(_Update(text=f"/测试通过 {PID}", user_id=ADMIN_ID,
+                                   chat_id=GROUP_A), context)
+
+    rows = build_store.list_for_project(PID)
+    assert len(rows) == 2                                   # 两次 = 同一 episode 的两次尝试
+    assert rows[0].build_key == f"bot:{PID}:{persisted.isoformat()}"
+    assert rows[1].build_key == f"bot:{PID}:{persisted.isoformat()}~2"
+
+
+@pytest.mark.asyncio
+async def test_unexpected_error_in_trigger_is_contained(tmp_path):
+    """F5：trigger 抛非 GpPacker 异常（这里模拟 sqlite 崩）不能一路抛到 PTB。"""
+    project = _project()
+    cache = _cache_with(project)
+    sheet_repo = _SheetRepo()
+
+    class _BoomStore:
+        def list_for_project(self, project_id):
+            raise RuntimeError("sqlite3.OperationalError: database is locked")
+
+    context = _context(mappings=[_mapping(PID, GROUP_A)], sheet_repo=sheet_repo,
+                       store=_Store(), cache=cache, gp_client=_GpClient(),
+                       bot_build_store=_BoomStore())
+    update = _Update(text=f"/测试通过 {PID}", user_id=ADMIN_ID, chat_id=GROUP_A)
+
+    await handle_test_pass(update, context)                  # 不抛
+
+    assert project.status is StatusCode.CLIENT_REVIEW
+    assert sheet_repo.calls == []
+    reply = update.message.replies[0]
+    assert "打 AAB 请求这次没发成功" in reply and "未改动" in reply
+    assert "sqlite" not in reply.lower() and "OperationalError" not in reply
+    alerts = context.bot_data["bot_service"].alerts
+    assert len(alerts) == 1 and alerts[0][0] == ADMIN_GROUP
+    assert "内部异常" in alerts[0][1]
 
 
 # ---------- 3. 跨群：匹配不到，且不发构建 ----------
@@ -323,11 +379,14 @@ async def test_write_failure_alerts_admin_and_keeps_status(tmp_path):
     # 「对方有构建、本地无记录」不允许：构建记录必须在库里，轮询 job 才接得住
     assert len(build_store.list_open()) == 1
     reply = update.message.replies[0]
-    assert "打 AAB 请求这次没发成功" in reply and "未改动" in reply
+    # F4：此时构建**已经发起成功**，只是表格没写成 → 文案必须与事实一致
+    assert "状态这次没写成功" in reply and "未改动" in reply
+    assert "打 AAB 请求这次没发成功" not in reply
+    assert "gspread" not in reply and "502" not in reply      # 不含内部细节
     alerts = context.bot_data["bot_service"].alerts
     assert len(alerts) == 1
     assert alerts[0][0] == ADMIN_GROUP                     # 告警落到管理群，不是私聊
-    assert "状态写回失败" in alerts[0][1] and "build_id=12" in alerts[0][1]
+    assert "状态写回失败" in alerts[0][1] and "build\\_id\\=12" in alerts[0][1]   # 已转义
 
 
 # ---------- 5. 写完不重复播报 ----------

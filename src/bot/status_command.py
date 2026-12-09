@@ -251,8 +251,18 @@ async def test_pass_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
     spreadsheet_id, sheet_name, row, col = cell
     store = context.bot_data["store"]
     now = datetime.now(timezone.utc)
-    episode_at = project.status_changed_at or now
-    result = await _trigger_aab_build(context, project_id, episode_at)
+    episode_at = await _episode_at(store, project, now)
+    try:
+        result = await _trigger_aab_build(context, project_id, episode_at)
+    except Exception as exc:  # noqa: BLE001 —— sqlite / 未预期异常不能一路抛到 PTB
+        # 兜底（F5）：客户群给一句固定文案（不含内部细节）、管理群告警、状态保持不变。
+        log.exception("status_command: 发起打 AAB 时未预期异常 project=%s", project_id)
+        await _alert_admin(
+            context,
+            f"⚠ 测试通过：{project_id} 发起打 AAB 时内部异常 {type(exc).__name__}，状态未改动",
+        )
+        await message.reply_text(f"⚠ {project_id} {_BUILD_FAILED_LINE}")
+        return
     if not result["ok"]:
         # 对方返回的 detail / HTTP 状态码 / 授权信息只进管理群告警与结构化日志
         # （trigger_build 里已经告警 + log.error），客户群只有这一句固定文案。
@@ -272,7 +282,9 @@ async def test_pass_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
             f"⚠ 测试通过：{project_id} 打 AAB 已发起（build_id={result['build_id']}），"
             f"但状态写回失败 {type(exc).__name__}，状态未改动（仍为「{old_text}」）",
         )
-        await message.reply_text(f"⚠ {project_id} {_BUILD_FAILED_LINE}")
+        # 此时构建**已经发起成功**，只是表格没写成 —— 文案必须与事实一致（F4），
+        # 且同样不得含对方 detail。
+        await message.reply_text(f"⚠ {project_id} {_WRITE_FAILED_LINE}")
         return
 
     # 5) 同步内存态 + 持久化（不回播报：回执就是这条消息）
@@ -313,8 +325,35 @@ async def test_pass_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
 
 
 # 客户群回执里**绝不能**出现对方返回的 detail / HTTP 状态码 / 授权信息 —— 那些只进
-# 管理群告警和结构化日志。请求没发成功 / 状态没写成功统一用这一句。
+# 管理群告警和结构化日志。两句固定文案，各自与事实一致（F4）：
 _BUILD_FAILED_LINE = "打 AAB 请求这次没发成功，已通知管理员，项目状态未改动"
+_WRITE_FAILED_LINE = "状态这次没写成功，已通知管理员处理，项目状态未改动"
+
+
+async def _episode_at(store, project, now: datetime) -> datetime:
+    """幂等键里的「本次验收周期」锚点：进入「对方验收中」的那一刻。
+
+    取值顺序（F3：不能退化成一个每次都变的当前时间，否则幂等拦不住重复发起）：
+
+    1. 内存快照的 ``project.status_changed_at``；
+    2. 本地持久化快照 ``store.get_project_state()`` 里的 ``status_changed_at``
+       —— BackgroundRefresher 就是靠它跨 refresh / 跨重启保持状态时间不变，
+       所以它在同一次验收里是稳定的；
+    3. 都没有（全新项目、从未 refresh 过）才退回 ``now``，并记一条 warning。
+
+    第 3 档基本走不到：真走到时项目此前不会有构建记录，而第一次指令成功后状态已写成
+    「等待AAB包」，状态门会拦下第二条指令，不会因此重复发起。
+    """
+    if project.status_changed_at:
+        return project.status_changed_at
+    try:
+        state = await asyncio.to_thread(store.get_project_state, project.project_id)
+    except Exception:  # noqa: BLE001 —— 读本地快照失败不能影响指令
+        state = None
+    if state is not None and state[1] is not None:
+        return state[1]
+    log.warning("status_command: %s 快照里没有状态时间，幂等键退回当前时间", project.project_id)
+    return now
 
 
 async def _trigger_aab_build(context, project_id: str, episode_at) -> dict:

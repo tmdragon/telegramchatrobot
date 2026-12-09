@@ -202,7 +202,40 @@ async def test_trigger_conflict_adopts_without_resending(tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_record_is_saved_before_the_request_is_sent(tmp_path):
+async def test_trigger_conflict_does_not_adopt_a_finished_build(tmp_path):
+    """F2：409 之后对方列表里只有终态老构建 → 不领养（口径与轮询 job 一致），判失败。"""
+    store = _store(tmp_path)
+    gp = _Gp(conflict=True, builds=[{"id": 5, "appid": PROJECT, "status": "succeeded"}])
+    result = await trigger_build(
+        gp_client=gp, store=store, callback_base=BASE, project_id=PROJECT, appid=PROJECT,
+        changed_at=datetime.now(timezone.utc),
+    )
+    assert result["ok"] is False and result["adopted"] is False
+    assert result["build_id"] is None
+    assert len(gp.create_calls) == 1              # 不重发
+    assert store.list_open() == []                 # 失败记录已处置
+
+
+@pytest.mark.asyncio
+async def test_finished_episode_alerts_instead_of_silently_claiming_notified(tmp_path):
+    """F4：本次验收的构建已结束 → 不重发，但**必须真的告警**（回执会写「已通知管理员」）。"""
+    store = _store(tmp_path)
+    row = _row(store, status="succeeded", result_received=True)
+    row.consumed = True
+    store.save(row)
+    gp = _Gp()
+    alerts: list[str] = []
+
+    async def _alert(text):
+        alerts.append(text)
+
+    result = await trigger_build(
+        gp_client=gp, store=store, callback_base=BASE, project_id=PROJECT, appid=PROJECT,
+        changed_at=row.requested_at, alert_admin=_alert,
+    )
+    assert result["ok"] is False and result["reused"] is True
+    assert gp.create_calls == []                    # 没有再发请求
+    assert alerts and "已结束" in alerts[0] and PROJECT in alerts[0]
     """先落记录再发请求：POST 之后崩溃时，轮询 job 能靠这条记录领养对方的构建。"""
     store = _store(tmp_path)
     episode = datetime.now(timezone.utc)
@@ -328,7 +361,7 @@ async def test_poll_fallback_records_terminal_state(tmp_path, monkeypatch):
 
 @pytest.mark.asyncio
 async def test_missing_build_id_adopts_the_running_build(tmp_path):
-    """POST 发出去了但没记到 build_id → 轮询 job 领养对方那次构建，绝不重发。"""
+    """POST 发出去了但没记到 build_id → 轮询 job 领养对方那次**在跑**的构建，绝不重发。"""
     store = _store(tmp_path)
     row = store.save(BotBuild(
         build_key=make_build_key(PROJECT, datetime.now(timezone.utc)),
@@ -344,6 +377,61 @@ async def test_missing_build_id_adopts_the_running_build(tmp_path):
     saved = store.get(row.build_key)
     assert saved.build_id == 77 and saved.adopted is True
     assert gp.create_calls == []                    # 没有再发请求
+
+
+@pytest.mark.asyncio
+async def test_missing_build_id_does_not_adopt_a_finished_build(tmp_path, monkeypatch):
+    """F2：对方列表里只有**上一轮的终态构建** → 不得领养、不得改状态、不得播报。"""
+    store = _store(tmp_path)
+    row = store.save(BotBuild(
+        build_key=make_build_key(PROJECT, datetime.now(timezone.utc)),
+        project_id=PROJECT, appid=PROJECT, callback_token_hash=hash_token("tok"),
+        requested_at=datetime.now(timezone.utc), build_id=None, status="requested",
+    ))
+    gp = _Gp(builds=[{"id": 5, "appid": PROJECT, "status": "succeeded"}])
+    app = _app(SimpleNamespace(project_id=PROJECT))
+    set_status = AsyncMock()
+    monkeypatch.setattr("src.bot.build_result.set_project_status", set_status)
+
+    stats = await process_open_builds(app, store=store, gp_client=gp)
+
+    assert stats["adopted"] == 0 and stats["succeeded"] == 0
+    saved = store.get(row.build_key)
+    assert saved.build_id is None and saved.adopted is False
+    assert saved.consumed is False                  # 还在宽限期里，等下一轮
+    set_status.assert_not_awaited()                 # 状态不改
+    app.state.refresher.note_status_change.assert_not_called()
+    app.state.broadcast_svc.broadcast_pending_changes.assert_not_awaited()  # 不播报
+    assert gp.create_calls == []                    # 也不重发
+
+
+@pytest.mark.asyncio
+async def test_missing_build_id_with_only_finished_build_times_out(tmp_path, monkeypatch):
+    """F2：宽限期过后仍只有终态老构建 → 告警 + 标记已处置，仍然不改状态、不播报、不重发。"""
+    store = _store(tmp_path)
+    old = datetime.now(timezone.utc) - timedelta(seconds=ADOPT_GRACE_SECONDS + 60)
+    row = store.save(BotBuild(
+        build_key=make_build_key(PROJECT, old), project_id=PROJECT, appid=PROJECT,
+        callback_token_hash=hash_token("tok"), requested_at=old,
+        build_id=None, status="requested",
+    ))
+    gp = _Gp(builds=[{"id": 5, "appid": PROJECT, "status": "succeeded"}])
+    app = _app(SimpleNamespace(project_id=PROJECT))
+    set_status = AsyncMock()
+    monkeypatch.setattr("src.bot.build_result.set_project_status", set_status)
+    alerts: list[str] = []
+
+    async def _alert(text):
+        alerts.append(text)
+
+    stats = await process_open_builds(app, store=store, gp_client=gp, alert_admin=_alert)
+
+    assert stats["timeout"] == 1 and stats["adopted"] == 0
+    assert alerts and "没拿到 build_id" in alerts[0]
+    assert store.get(row.build_key).consumed is True
+    set_status.assert_not_awaited()
+    app.state.broadcast_svc.broadcast_pending_changes.assert_not_awaited()
+    assert gp.create_calls == []
 
 
 @pytest.mark.asyncio

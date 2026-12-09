@@ -280,6 +280,75 @@ async def test_custom_broadcast_escapes_holiday_preset():
         assert not errors, f"这条消息发不出去: {errors}\n{text}"
 
 
+# ---------- 群指令「测试通过」链路的管理群告警 ----------
+
+BOT_ALERT_TEXTS = [
+    # 发起构建失败（build_trigger._fail）
+    "⚠ 发起 AAB 构建失败：project=PB-0596 appid=PB-0596 HTTP 403："
+    "builds not allowed for this appid（状态未改动，仍可重发 /测试通过）",
+    # 写表失败（status_command）
+    "⚠ 测试通过：PB-0596 打 AAB 已发起（build_id=12），但状态写回失败 RuntimeError，"
+    "状态未改动（仍为「对方验收中」）",
+    # 构建成功但状态写回失败（build_result._on_success）
+    "⚠ AAB 构建成功但状态写回失败：project=PB-0596 表格写失败（请人工核对表格状态，本次不播报）",
+    # 构建失败 / 超时（build_result._alert）
+    "⚠ AAB 构建未完成：project=PB-0596 对方长时间没有构建结果（状态留在「等待AAB包」）",
+    # 本次验收的构建已结束（build_trigger）
+    "⚠ PB-0596 本次验收的构建已结束（status=succeeded），指令没有重复发起构建，请人工核对项目状态",
+]
+
+
+class _AlertApp:
+    """只提供 send_admin_alert → _send_alert 用得到的 state。"""
+
+    def __init__(self):
+        self.sent: list[tuple[str, str]] = []
+        outer = self
+
+        class _BotService:
+            async def send_message(self, chat_id, text):
+                outer.sent.append((str(chat_id), text))
+
+        self.state = MagicMock()
+        self.state.bot_service = _BotService()
+        self.state.admin_broadcast_chats = ["-1004465951132"]
+        self.state.admin_chat_id = 7486893080
+        self.state.notify_log = None
+        self.state.notify_dedup_window_seconds = 600
+
+
+@pytest.mark.parametrize("text", BOT_ALERT_TEXTS)
+async def test_bot_admin_alerts_are_markdown_v2_safe(text):
+    """群指令链路的管理群告警必须发得出去（send_message 强制 MarkdownV2）。
+
+    2026-12-09 事故：改用 send_admin_alert 时丢了转义 → 三条告警全部被 Telegram 拒收，
+    管理群一条都收不到（delivered=[]）。
+    """
+    from src.web.notify_alerts import send_admin_alert
+
+    # 原始文本本来就非法（= - _ . 等没转义），证明是 send_admin_alert 的转义救了它
+    assert validate_markdown_v2(text), "这条原文应该是非法的，测试才有意义"
+
+    app = _AlertApp()
+    delivered = await send_admin_alert(app, text)
+
+    assert delivered == ["-1004465951132"]
+    assert len(app.sent) == 1
+    sent_text = app.sent[0][1]
+    errors = validate_markdown_v2(sent_text)
+    assert not errors, f"这条告警发不出去: {errors}\n{sent_text}"
+
+
+async def test_bot_admin_alert_escapes_backslash_in_error_text():
+    """错误文本里带反斜杠（Windows 路径 / 转义序列）也不能产生非法转义。"""
+    from src.web.notify_alerts import send_admin_alert
+
+    app = _AlertApp()
+    await send_admin_alert(app, r"⚠ 写状态失败 C:\Users\aa\sheet.xlsx (errno=13)")
+    errors = validate_markdown_v2(app.sent[0][1])
+    assert not errors, errors
+
+
 # ---------- 校验器自检 ----------
 
 def test_validator_flags_known_bad_text():

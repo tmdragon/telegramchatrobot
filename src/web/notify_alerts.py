@@ -36,8 +36,18 @@ async def send_admin_alert(app, text: str, *, key: str = "") -> list[str]:
 
     群指令「测试通过」链路（写状态失败 / 发起构建失败 / 构建成功但状态没写回）都用它，
     保证告警落到管理群而不是只发管理员私聊。返回实际送达的 chat_id。
+
+    **文本按纯文本转义后再发**：`BotService.send_message` 强制 ``parse_mode="MarkdownV2"``，
+    告警里的 ``=`` ``-`` ``_`` ``.`` 等保留字符不转义会被 Telegram 整条拒收
+    （2026-12-09 实测：三条告警全部 ``delivered=[]``）。其它走 :func:`_send_alert` 的
+    模板告警自己在 ``notify_templates`` 里转义过，这里不能重复转义。
     """
-    return await _send_alert(app, text, key=key or (ALERT_PREFIX_BOT + text[:120]))
+    from src.bot.templates import escape_markdown_v2
+
+    # 先把反斜杠本身转义（否则告警里带路径/转义序列时会出现 `\b` 这种非法转义），
+    # 再转义 MarkdownV2 保留字符。
+    safe = escape_markdown_v2((text or "").replace("\\", "\\\\"))
+    return await _send_alert(app, safe, key=key or (ALERT_PREFIX_BOT + text[:120]))
 
 
 def admin_targets(app) -> list[str]:

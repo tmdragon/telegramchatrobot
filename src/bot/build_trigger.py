@@ -84,9 +84,15 @@ async def trigger_build(
             log.info("bot-build: %s 上次请求失败（%s），本次重发 attempt=%s",
                      last.build_key, last.error, attempt)
         elif last.result_received:
-            # 本次验收的构建已经跑完了（成功/失败都已消费并告警过）→ 不再重复发起。
+            # 本次验收的构建已经跑完了（成功/失败都已消费）→ 不再重复发起。
+            # 客户群回执会写「已通知管理员」，所以这里**必须真的告警**（F4）。
             log.warning("bot-build: %s 构建已结束（status=%s），不重复发起",
                         last.build_key, last.status)
+            if alert_admin is not None:
+                await alert_admin(
+                    f"⚠ {project_id} 本次验收的构建已结束（status={last.status}），"
+                    "指令没有重复发起构建，请人工核对项目状态"
+                )
             return {"ok": False, "build_key": last.build_key, "build_id": last.build_id,
                     "adopted": last.adopted, "status": last.status, "reused": True,
                     "attempt": attempt,
@@ -131,9 +137,11 @@ async def trigger_build(
             appid, build_type=BUILD_TYPE, callback_url=callback_url,
         )
     except GpPackerConflict:
-        adopted = await _adopt(gp_client, appid)
+        # 409 = 对方说这个 appid 有构建在跑 → 只认**非终态**的那条（口径与
+        # build_result._adopt_running 一致；终态老构建不能顶数）。
+        adopted = await _adopt(gp_client, appid, only_running=True)
         if adopted is None:
-            return await _fail(store, row, "409 之后在构建列表里找不到该 appid 的构建",
+            return await _fail(store, row, "409 之后在构建列表里找不到该 appid 还在跑的构建",
                                alert_admin, attempt)
         _fill_from_payload(row, adopted)
         row.adopted = True
