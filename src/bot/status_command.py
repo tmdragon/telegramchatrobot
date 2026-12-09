@@ -1,16 +1,27 @@
 """群里「测试通过」指令：把项目状态改成「等待提审」，不用回后台。
 
-用法（在客户群里直接发，只有管理员本人的 Telegram 账号有效）::
+**主写法（推荐）**::
 
-    测试通过 AAW-0387
-    测试通过：AAW-0387
+    /测试通过 PB-0596
+
+斜杠开头的消息 Telegram 一定会投递给群里的机器人，**不受隐私模式影响**。
+带 ``@`` 提及的普通写法同样支持（群里 @ 机器人时，隐私模式下也会投递）::
+
+    测试通过 PB-0596
+    @prjManager_bot 测试通过 PB-0596
+    测试通过 PB-0596 @prjManager_bot
+    /测试通过@prjManager_bot PB-0596
 
 规则（用户 2026-12-09 拍板）：
 
-- 只有**管理员本人**（``from_user.id == admin_chat_id``）发的指令才生效；群里其他任何人
-  （包括客户）发的一律**静默忽略**——不回执、不提示，避免刷屏。
-- 只认**当前这个群**关联的项目；项目不属于这个群就拒绝，并回一句提示。
-- 一条指令直接生效，不二次确认；成功后同群回一条回执（编号 / 原状态 / 新状态）。
+- 只有**管理员本人**（``from_user.id == admin_chat_id``，实测该账号就是
+  ``@zhuangtailianghao``）发的指令才生效；群里其他任何人（包括客户）发的一律
+  **静默忽略**——不回执、不提示、不碰表格。
+- 编号**模糊匹配**，但候选范围只有**当前这个群关联且启用的项目**：
+  忽略大小写、忽略连字符/空格/括号等分隔差异（``pb-0596``、``PB0596``、``PB-0596``
+  是同一个）；精确匹配优先；命中多个 → 拒绝并列出候选；命中 0 个 → 提示本群没有。
+  不在本群的项目**永远不会被匹配到**。
+- 一条指令只处理一个项目编号，不做批量。
 - 状态值用系统里真实存在的 :data:`StatusCode.WAITING_SUBMIT`（表格写法「等待提审」）。
 - 写入走和后台改状态**同一套**写路径（``SheetRepo.update_cell`` + 写后校验）；
   写失败 → 告警管理员、状态不变、绝不假装成功。
@@ -39,12 +50,71 @@ TARGET_STATUS = StatusCode.WAITING_SUBMIT
 # 写进表格的写法（与表格里其它状态同风格的中文）
 SHEET_VALUE = "等待提审"
 
-# 「测试通过 AAW-0387」/「测试通过：AAW-0387」；编号允许括号与点（项目编号里真的有）
-COMMAND_RE = re.compile(
-    r"^\s*测试通过\s*[：:,，]?\s*(?P<pid>[A-Za-z0-9][A-Za-z0-9._\-()（）]*)\s*$"
-)
-# 只用来判断「这条消息是不是在跟我说这件事」（没带编号时给个用法提示）
-PREFIX_RE = re.compile(r"^\s*测试通过")
+# 开头允许若干个 @提及（群里 @ 机器人），后面可带斜杠；「测试通过」后面允许紧跟 @机器人名
+_HEAD_RE = re.compile(r"^\s*(?:@\S+\s+)*/?测试通过(?:@\S+)?\s*[：:,，]?\s*(?P<rest>.*)$")
+# 结尾的 @提及
+_TAIL_MENTIONS_RE = re.compile(r"(?:\s+@\S+)+\s*$")
+# 用来判断「这条消息是不是在跟我说这件事」（没带编号时给个用法提示）
+PREFIX_RE = re.compile(r"^\s*(?:@\S+\s+)*/?测试通过")
+# 含「测试通过」就记一条诊断日志：以后再遇到「机器人没反应」，
+# 能直接区分是 Telegram 没投递，还是解析/权限没通过。
+MENTION_ANY_RE = re.compile(r"测试通过")
+# 模糊匹配时「包含匹配」的最小长度（太短会命中一堆）
+_MIN_PARTIAL_LEN = 3
+
+
+def _normalize(text: str | None) -> str:
+    """忽略大小写与一切分隔符（连字符、空格、括号、点、下划线、全角括号…）。"""
+    return re.sub(r"[^0-9a-z]", "", (text or "").lower())
+
+
+def parse_command(text: str) -> tuple[bool, str]:
+    """解析指令文本 → (是不是这条指令, 编号输入)。
+
+    去掉首尾的 @提及之后，要求「测试通过」后面紧跟编号（编号必须以字母数字开头）。
+    """
+    match = _HEAD_RE.match(text or "")
+    if match is None:
+        return False, ""
+    rest = _TAIL_MENTIONS_RE.sub("", match.group("rest") or "").strip()
+    if not rest or not re.match(r"^[A-Za-z0-9]", rest):
+        return True, ""
+    return True, rest
+
+
+def resolve_project_id(raw: str, group_project_ids: list[str]) -> tuple[str | None, list[str]]:
+    """在本群关联的项目里解析编号输入 → (项目编号 | None, 候选列表)。
+
+    顺序：精确（忽略大小写）→ 归一化后完全一致 → 归一化后包含（输入至少 3 位）。
+    命中多个一律不猜，返回候选让用户重发。
+    """
+    raw = (raw or "").strip()
+    candidates = [pid for pid in group_project_ids if pid]
+    if not raw or not candidates:
+        return None, []
+
+    exact = [pid for pid in candidates if pid.lower() == raw.lower()]
+    if len(exact) == 1:
+        return exact[0], []
+    if len(exact) > 1:
+        return None, sorted(exact)
+
+    key = _normalize(raw)
+    if not key:
+        return None, []
+    same = [pid for pid in candidates if _normalize(pid) == key]
+    if len(same) == 1:
+        return same[0], []
+    if len(same) > 1:
+        return None, sorted(same)
+
+    if len(key) >= _MIN_PARTIAL_LEN:
+        partial = [pid for pid in candidates if key in _normalize(pid)]
+        if len(partial) == 1:
+            return partial[0], []
+        if len(partial) > 1:
+            return None, sorted(partial)
+    return None, []
 
 
 def _status_text(project) -> str:
@@ -82,24 +152,31 @@ async def test_pass_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
     if message is None or not (message.text or "").strip():
         return
 
-    # 1) 只有管理员本人的账号有效；其他任何人一律静默忽略（不回执、不提示）
-    user = update.effective_user
-    admin_id = context.bot_data.get("admin_chat_id", 0)
-    if user is None or user.id != admin_id:
-        return
-
     text = message.text or ""
-    match = COMMAND_RE.match(text)
-    if match is None:
-        if PREFIX_RE.match(text):
-            await message.reply_text("用法：测试通过 <项目编号>\n例：测试通过 AAW-0387")
-        return
-    project_id = match.group("pid").strip()
-
+    user = update.effective_user
     chat = update.effective_chat
     chat_id_str = str(chat.id) if chat else ""
+    admin_id = context.bot_data.get("admin_chat_id", 0)
+    is_admin = user is not None and user.id == admin_id
 
-    # 2) 只认本群关联的项目
+    if MENTION_ANY_RE.search(text):
+        log.info(
+            "status_command: 收到含「测试通过」的消息 user=%s chat=%s admin=%s text=%r",
+            user.id if user else None, chat_id_str, is_admin, text[:120],
+        )
+
+    # 1) 只有管理员本人的账号有效；其他任何人一律静默忽略（不回执、不提示、不碰表格）
+    if not is_admin:
+        return
+
+    looks_like, raw_input = parse_command(text)
+    if not looks_like:
+        return
+    if not raw_input:
+        await message.reply_text("用法：/测试通过 <项目编号>\n例：/测试通过 PB-0596")
+        return
+
+    # 2) 候选范围 = 本群关联且启用的项目；不在本群的一律匹配不到
     mapping_repo = context.bot_data.get("mapping_repo")
     try:
         mappings = await asyncio.to_thread(mapping_repo.load_all) if mapping_repo else []
@@ -108,9 +185,20 @@ async def test_pass_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
         await _alert_admin(context, f"⚠ 测试通过指令失败：映射表读取失败 {type(exc).__name__}")
         await message.reply_text("❌ 暂时无法处理（映射表读取失败），状态未改动。")
         return
-    if not any(m.project_id == project_id and str(m.chat_id) == chat_id_str and m.enabled
-               for m in mappings):
-        await message.reply_text(f"⛔ 项目 {project_id} 不在本群，无法在这里改它的状态。")
+    group_pids = [
+        m.project_id for m in mappings
+        if str(m.chat_id) == chat_id_str and m.enabled and m.project_id
+    ]
+
+    project_id, ambiguous = resolve_project_id(raw_input, group_pids)
+    if project_id is None:
+        if ambiguous:
+            listed = "\n".join(f"• {pid}" for pid in ambiguous[:10])
+            await message.reply_text(
+                f"⚠ 本群有多个项目匹配「{raw_input}」，请用完整编号重发：\n{listed}"
+            )
+        else:
+            await message.reply_text(f"❓ 本群没有匹配 {raw_input} 的项目。")
         return
 
     cache = context.bot_data["cache"]

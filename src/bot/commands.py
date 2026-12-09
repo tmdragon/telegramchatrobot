@@ -77,12 +77,13 @@ HELP_ADMIN = (
     "*🆔 `/chatid`*\n"
     "  显示当前 chat 的 ID（私聊或群）\n"
     "  用途：配置 admin_broadcast_chats 时需要群 ID\n\n"
-    "*✅ `测试通过 <项目编号>`*\n"
+    "*✅ `/测试通过 <项目编号>`*\n"
     "  在**客户群**里直接发这条指令，把该项目的状态改成「等待提审」\n"
-    "  例：`测试通过 AAW-0387`（也支持 `测试通过：AAW-0387`）\n"
-    "  只有你本人的账号有效；群里其他任何人发的一律忽略，不会回任何消息\n"
-    "  只对本群关联的项目生效；成功后同群回一条回执（编号 / 原状态 / 新状态）\n"
-    "  写失败会告警你，并且状态不会被改动\n\n"
+    "  例：`/测试通过 PB-0596`；编号可以模糊写（`pb-0596`、`PB0596` 都算同一个）\n"
+    "  只在你本人的账号（@zhuangtailianghao）发的时候生效；其他人发的一律忽略，不会回任何消息\n"
+    "  只在**本群关联**的项目里找：命中多个会列出候选让你重发，命中 0 个会提示本群没有\n"
+    "  成功后同群回一条回执（编号 / 原状态 / 新状态）；写失败会告警你，并且状态不会被改动\n"
+    "  也支持 `测试通过 PB-0596`、`@prjManager_bot 测试通过 PB-0596`、`/测试通过@prjManager_bot PB-0596`\n\n"
     "*❓ `/help`*\n"
     "  显示本帮助"
 )
@@ -581,11 +582,13 @@ def register_handlers(
         filters.Regex(r"^/结算(@\w+)?(\s|$)") & ~filters.COMMAND,
         settle_cmd,
     ))
-    # 「测试通过 <编号>」同样是中文指令：只有 admin 本人有效，其他人静默忽略
+    # 「测试通过」是中文指令：CommandHandler 不支持非 ASCII，用 MessageHandler + 正则。
+    # 注意这里**不能**加 `& ~filters.COMMAND`：斜杠写法（/测试通过 …）必须能进来，
+    # 而 COMMAND 过滤器会把斜杠开头的消息滤掉（2026-12-09 用户实测踩过）。
     from src.bot.status_command import test_pass_cmd
 
     app.add_handler(MessageHandler(
-        filters.Regex(r"^\s*测试通过") & ~filters.COMMAND,
+        filters.Regex(r"^\s*(?:@\S+\s+)*/?测试通过"),
         test_pass_cmd,
     ))
     app.add_handler(MessageHandler(filters.ALL & ~filters.COMMAND, _record_user_id))
