@@ -157,6 +157,11 @@ def main(argv: list[str] | None = None) -> int:
 
     vps_machine_store = VpsMachineStore(store.db_path)
     vps_machine_store.init_schema()
+    # 群指令「测试通过」触发的 AAB 构建记录（与提审任务那条链路分开）。
+    from src.store.bot_build import BotBuildStore
+
+    bot_build_store = BotBuildStore(store.db_path)
+    bot_build_store.init_schema()
 
     # 「开始提审」要把项目状态写回表格，失败还要告警管理员群——告警通道挂在 app.state 上，
     # 而 worker 必须在 create_app 之前建好（scheduler 要带着它进去），所以延迟取 app。
@@ -249,6 +254,16 @@ def main(argv: list[str] | None = None) -> int:
     app.state.refresher = refresher  # 复用 scheduler 用的同一个实例
     app.state.scheduler_cfg = scheduler_cfg  # 商店监测手动触发用
     app.state.gp_packer_client = gp_packer_client  # 项目 HASH 刷新用,None 表示未配置
+    app.state.bot_build_store = bot_build_store  # 群指令触发的 AAB 构建记录
+    # 群指令触发的构建：轮询兜底 job（回调是主路径）
+    from src.scheduler.bot_build_job import add_bot_build_job
+
+    if add_bot_build_job(
+        scheduler, app=app, store=bot_build_store, gp_client=gp_packer_client,
+        bot_service=bot_service,
+        admin_chat_id=int(cfg.admin_chat_id) if cfg.admin_chat_id else 0,
+    ):
+        print("[bot-build] 轮询兜底 job 已注册（每 60 秒）")
 
     print(f"[ui] Listening on http://{cfg.ui_bind}:{cfg.ui_port}")
     print(f"[bot] token={cfg.telegram_bot_token[:6]}... admin={cfg.admin_chat_id}")

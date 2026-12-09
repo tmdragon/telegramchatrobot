@@ -25,7 +25,9 @@
   是同一个）；精确匹配优先；命中多个 → 拒绝并列出候选；命中 0 个 → 提示本群没有。
   不在本群的项目**永远不会被匹配到**。
 - 一条指令只处理一个项目编号，不做批量。
-- 状态值用系统里真实存在的 :data:`StatusCode.WAITING_SUBMIT`（表格写法「等待提审」）。
+- 状态值用系统里真实存在的 :data:`StatusCode.WAITING_AAB`（表格写法「等待AAB包」）：
+  状态先写成「等待AAB包」，同时向 gp-packer 发起一次 AAB 构建（``POST /api/v1/builds``）；
+  构建成功后由 :mod:`src.bot.build_result` 把状态改成「等待提审」并按现有规则播报。
 - 写入走和后台改状态**同一套**写路径（``SheetRepo.update_cell`` + 写后校验）；
   写失败 → 告警管理员、状态不变、绝不假装成功。
 - 写完**不播报**（回执已经是一条消息）：同步 refresher 快照与 project_state，
@@ -49,9 +51,9 @@ from src.models.status import StatusCode
 log = logging.getLogger(__name__)
 
 # 目标状态：系统里真实存在的状态（不是新造的）
-TARGET_STATUS = StatusCode.WAITING_SUBMIT
+TARGET_STATUS = StatusCode.WAITING_AAB
 # 写进表格的写法（与表格里其它状态同风格的中文）
-SHEET_VALUE = "等待提审"
+SHEET_VALUE = "等待AAB包"
 
 # 开头允许若干个 @提及（群里 @ 机器人），后面可带斜杠；「测试通过」后面允许紧跟 @机器人名
 _HEAD_RE = re.compile(r"^\s*(?:@\S+\s+)*/?测试通过(?:@\S+)?\s*[：:,，]?\s*(?P<rest>.*)$")
@@ -280,9 +282,40 @@ async def test_pass_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
         )
     )
 
-    # 6) 回执（同群，纯文本：编号里的 - 是 MarkdownV2 保留字符）
+    # 6) 向 gp-packer 发起打 AAB（状态已经是「等待AAB包」；失败只告警 + 记日志，不回滚状态）
+    build_line = await _trigger_aab_build(context, project_id, now)
+
+    # 7) 回执（同群，纯文本：编号里的 - 是 MarkdownV2 保留字符）
     await message.reply_text(
         f"✅ {project_id} 状态已更新\n"
         f"▸ 原状态：{old_text}\n"
-        f"▸ 新状态：{SHEET_VALUE}"
+        f"▸ 新状态：{SHEET_VALUE}\n"
+        f"{build_line}"
     )
+
+
+async def _trigger_aab_build(context, project_id: str, changed_at) -> str:
+    """发起 AAB 构建，返回回执里那一行文案。**任何失败都不抛、不回滚状态。**"""
+    gp_client = context.bot_data.get("gp_packer_client")
+    bot_build_store = context.bot_data.get("bot_build_store")
+    callback_base = context.bot_data.get("review_callback_base_url") or ""
+    if gp_client is None or bot_build_store is None or not callback_base:
+        message = "未配置 gp-packer 或回调地址，未发起打 AAB"
+        log.error("status_command: %s %s", project_id, message)
+        await _alert_admin(context, f"⚠ 测试通过：{project_id} {message}")
+        return f"⚠ {message}（已通知管理员）"
+
+    from src.bot.build_trigger import trigger_build
+
+    async def _alert(text: str) -> None:
+        await _alert_admin(context, text)
+
+    result = await trigger_build(
+        gp_client=gp_client, store=bot_build_store, callback_base=callback_base,
+        project_id=project_id, appid=project_id,          # appid = 项目编号原样（与建项目通知一致）
+        changed_at=changed_at, alert_admin=_alert,
+    )
+    if result["ok"]:
+        adopted = "（对方已有构建在跑，已领养）" if result.get("adopted") else ""
+        return f"▸ 已发起打 AAB（build_id={result['build_id']}）{adopted}"
+    return f"⚠ 发起打 AAB 失败：{result['error']}（已通知管理员，状态保持「{SHEET_VALUE}」）"

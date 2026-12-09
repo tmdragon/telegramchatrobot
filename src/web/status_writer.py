@@ -34,6 +34,9 @@ log = logging.getLogger(__name__)
 # 显示名一致）。写入必须用下拉里的原文，否则表的数据验证会把它判成非法值。
 STATUS_CLIENT_REVIEW = "对方验收中"
 STATUS_SECOND_REVIEW = "复审中"
+# 群指令「测试通过」的两段状态：先等 AAB 包，打出来后再等提审。
+STATUS_WAITING_AAB = "等待AAB包"
+STATUS_WAITING_SUBMIT = "等待提审"
 
 
 @dataclass

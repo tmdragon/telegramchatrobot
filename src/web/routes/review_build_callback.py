@@ -39,6 +39,11 @@ def _store(request: Request):
     return store
 
 
+def _bot_store(request: Request):
+    """群指令「测试通过」触发的构建记录（没有提审任务，用 build_key 当 task_id）。"""
+    return getattr(request.app.state, "bot_build_store", None)
+
+
 async def _read_json(request: Request) -> dict:
     body = await request.body()
     if not body or len(body) > _MAX_BODY_BYTES:
@@ -71,12 +76,28 @@ def _audit(request: Request, task_id: str, status: str) -> None:
 
 @router.post("/build-callback/{task_id}")
 async def post_build_callback(task_id: str, request: Request):
-    """记录 gp-packer 的构建终态结果。"""
+    """记录 gp-packer 的构建终态结果。
+
+    ``task_id`` 既可能是提审任务 id，也可能是群指令触发的构建键（``bot:...``）。
+    先按提审任务查，查不到再按构建键查；**两边都查不到 / 令牌不对一律同一句 401**。
+    """
     token = request.query_params.get("token", "")
     store = _store(request)
     row = store.get(task_id)
+    if row is not None:
+        return await _handle_review_build(request, store, task_id, row, token)
+
+    bot_store = _bot_store(request)
+    bot_row = bot_store.get(task_id) if bot_store is not None else None
+    if bot_row is not None:
+        return await _handle_bot_build(request, bot_store, task_id, bot_row, token)
+
+    raise HTTPException(401, _UNAUTHORIZED)
+
+
+async def _handle_review_build(request: Request, store, task_id: str, row, token: str):
     # 令牌不对、任务没有构建记录 —— 同一句文案，不给枚举机会。
-    if row is None or not token_matches(row.callback_token_hash, token):
+    if not token_matches(row.callback_token_hash, token):
         raise HTTPException(401, _UNAUTHORIZED)
     if row.result_received:
         # 对方只投递一次；重复投递（重放）一律当无效。
@@ -93,4 +114,32 @@ async def post_build_callback(task_id: str, request: Request):
         raise HTTPException(401, _UNAUTHORIZED)
 
     _audit(request, task_id, status)
+    return {"ok": True}
+
+
+async def _handle_bot_build(request: Request, bot_store, build_key: str, row, token: str):
+    """群指令触发的构建：同样只认第一次终态结果，令牌不对/已处理过都回同一句 401。"""
+    from src.bot.build_result import apply_result
+
+    if not token_matches(row.callback_token_hash, token):
+        raise HTTPException(401, _UNAUTHORIZED)
+    if row.result_received:
+        raise HTTPException(401, _UNAUTHORIZED)
+
+    payload = await _read_json(request)
+    status = build_status(payload)
+    if status not in BUILD_TERMINAL_STATUSES:
+        raise HTTPException(400, "unsupported build status")
+    appid = str(payload.get("appid") or "").strip()
+    if appid and appid.lower() != row.appid.lower():
+        raise HTTPException(401, _UNAUTHORIZED)
+    if row.build_id is not None:
+        try:
+            if int(payload.get("id")) != int(row.build_id):
+                raise HTTPException(401, _UNAUTHORIZED)
+        except (TypeError, ValueError):
+            raise HTTPException(401, _UNAUTHORIZED) from None
+
+    apply_result(bot_store, row, payload)
+    _audit(request, build_key, status)
     return {"ok": True}
