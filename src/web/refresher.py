@@ -83,6 +83,16 @@ class BackgroundRefresher:
         self._previous[project.project_id] = project
         self.pending_changes.add(project)
 
+    def sync_status_silently(self, project: Project) -> None:
+        """外部改了状态**并且已经另行通知**（如群指令回执）时调用。
+
+        只同步快照与待播队列，**不进队列、不播报**：否则下一次 refresh 的 diff
+        会把这次变化再当一次变更播一遍，同一个群里就会出现「回执 + 播报」两条。
+        """
+        self._previous[project.project_id] = project
+        # 队列里如果压着同一条变化（同一状态），摘掉；别的状态的变化不动
+        self.pending_changes.ack(project.project_id, status=project.status)
+
     def rename_key(self, old_id: str, new_id: str) -> None:
         """把内存态里所有以 old_id 为键的地方换成 new_id。
 

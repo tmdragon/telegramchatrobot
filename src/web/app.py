@@ -119,6 +119,9 @@ def create_app(
                     review_workflow=app.state.review_workflow,
                 )
                 bot_service._app.bot_data["mapping_repo"] = mapping_repo
+                # 群指令「测试通过」要写表格 + 同步 refresher 快照
+                bot_service._app.bot_data["refresher"] = getattr(app.state, "refresher", None)
+                bot_service._app.bot_data["sheet_repo"] = getattr(app.state, "sheet_repo", None)
                 # 3) 启动 polling（handlers 已注册）
                 await bot_service.start_polling()
             except Exception as e:  # noqa: BLE001
