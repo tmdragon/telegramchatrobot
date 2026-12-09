@@ -10,6 +10,7 @@ Phase 3：增加 lifespan context manager，启动 BotService + Scheduler，
 from __future__ import annotations
 
 from contextlib import asynccontextmanager
+from pathlib import Path
 from typing import Optional
 
 from fastapi import FastAPI
@@ -32,17 +33,45 @@ TEMPLATES_DIR = "src/web/templates"
 
 
 class NoCacheStaticFiles(StaticFiles):
-    """静态资源一律带 `Cache-Control: no-cache, must-revalidate`。
+    """静态资源一律带 `Cache-Control: no-cache, must-revalidate`，并且**不做分段下载**。
 
     浏览器仍然可以缓存，但每次使用前必须回服务端校验（ETag / Last-Modified 命中就 304，
     不会白下载）。不加这个头时，新增或改名的 JS 模块会被旧缓存挡住：例如内联编辑 import 的
     `vps-access.js` 取不到，整个页面的内联编辑都会失效，只能靠用户手动硬刷新。
+
+    2026-12-09 线上事故：浏览器里有一份**没下完**的 app.css 缓存，文件在部署时被换新，
+    浏览器用 `Range` 续传，我们这边只认 Range、不认 `If-Range`，于是回了 206（**新文件**的
+    一段），浏览器把它接到旧残片后面 → 样式表损坏 → 整页无样式（日志里 15:12:22 两条 206，
+    之后一路 304 复用坏缓存）。所以这里把 Range / If-Range 直接摘掉，一律整份 200。
     """
+
+    async def __call__(self, scope, receive, send):
+        # Range 是在 FileResponse.__call__ 里按 scope 现读的，所以必须在入口处摘掉。
+        headers = [
+            (key, value)
+            for key, value in scope.get("headers", [])
+            if key.lower() not in (b"range", b"if-range")
+        ]
+        await super().__call__({**scope, "headers": headers}, receive, send)
 
     async def get_response(self, path: str, scope):
         response = await super().get_response(path, scope)
         response.headers["Cache-Control"] = "no-cache, must-revalidate"
+        response.headers["Accept-Ranges"] = "none"
         return response
+
+
+def _asset_version() -> str:
+    """app.css 的版本串（mtime + 字节数）：文件一变，模板里的 URL 就变。
+
+    浏览器据此换 URL 重新整份下载，不会再拿旧缓存去拼新文件。
+    """
+    path = Path(TEMPLATES_DIR).parent / "static" / "css" / "app.css"
+    try:
+        stat = path.stat()
+    except OSError:
+        return "0"
+    return f"{int(stat.st_mtime)}-{stat.st_size}"
 
 
 def create_app(
@@ -238,6 +267,8 @@ def create_app(
     # vps_info 分享链接的有效期徽章：`cell | vps_access_status`。
     # 只回状态与文案，不回显单元格内容（链接、key、密码都不进 DOM）。
     templates.env.filters["vps_access_status"] = describe_access
+    # 样式表带版本号：app.css 一变，URL 就变（见 _asset_version 的说明）。
+    templates.env.globals["asset_version"] = _asset_version()
     app.state.templates = templates
 
     @app.get("/health")

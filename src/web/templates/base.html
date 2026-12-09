@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>{% block title %}checkGPRobot{% endblock %}</title>
-  <link rel="stylesheet" href="/static/css/app.css" />
+  <link rel="stylesheet" href="/static/css/app.css?v={{ asset_version }}" />
   <script type="module" src="/static/js/page-bootstrap.js" defer></script>
 </head>
 <body data-page="{{ page_name or 'overview' }}">
