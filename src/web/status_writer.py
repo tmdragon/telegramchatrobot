@@ -10,10 +10,14 @@
 
 两个刻意的取舍：
 
-- **不触发播报**：不调 ``refresher.note_status_change``、也不进待播队列。通知接口本来就
-  已经给客户群发过消息了，再播一条状态变更只是噪音；而状态是通过就地改 cache 里的
-  Project 对象同步的，refresher 的 ``_previous`` 持有的是同一个对象，所以下一次 refresh
-  不会把这次变化再当成"新变化"播出去。
+- **只播一次、只播客户群**：状态写成功后往该项目的客户群发一条简短的状态变更
+  播报（``src/web/status_broadcast.py``）。两处状态改动（通知接口写「对方验收中」、
+  worker 写「复审中」）都走本模块这一个入口，所以不会各播一遍。
+  - **写失败不播报**：状态没写成功就没有"状态变更"可播,只记日志 + 告警管理员群。
+  - **播报失败不影响状态写入**：状态已经写成功了,播报失败只记日志 + 告警管理员群。
+  - 不调 ``refresher.note_status_change``、也不进待播队列:状态是通过就地改 cache 里的
+    Project 对象同步的，refresher 的 ``_previous`` 持有的是同一个对象，所以下一次 refresh
+    不会把这次变化再当成"新变化"播出去（否则客户群会收到两条）。
 - **失败不抛**：一律返回 :class:`StatusWriteResult`。写状态是附加动作，不能让通知发不出去、
   也不能让提审任务失败——调用方负责记日志 + 告警管理员群。
 """
@@ -34,7 +38,7 @@ log = logging.getLogger(__name__)
 # 显示名一致）。写入必须用下拉里的原文，否则表的数据验证会把它判成非法值。
 STATUS_CLIENT_REVIEW = "对方验收中"
 STATUS_SECOND_REVIEW = "复审中"
-# 群指令「测试通过」的两段状态：先等 AAB 包，打出来后再等提审。
+# 群指令「测试通过」的两段状态：先等 AAB 包，打出来后再等提审（合并时新增，播报逻辑不变）。
 STATUS_WAITING_AAB = "等待AAB包"
 STATUS_WAITING_SUBMIT = "等待提审"
 
@@ -126,4 +130,26 @@ async def _set_project_status(app, project_id: str, *, value: str, actor: str) -
     if code.value == "PUBLISHED":
         project.published_at = now
     log.info("status written: project=%s value=%s actor=%s", project_id, verified, actor)
+    # 状态写成功 → 往该项目的客户群播报一次状态变更（用户 2026-12-08 要求）。
+    # 两处状态改动（通知接口 / worker）都经过这里，所以只播一次。
+    # 播报失败不影响状态写入：状态已经写成功了。
+    await _broadcast_status_change(
+        app, project_id=project_id, project=project, new_status=verified, actor=actor
+    )
     return StatusWriteResult(ok=True, written=True, value=verified)
+
+
+async def _broadcast_status_change(app, *, project_id, project, new_status, actor) -> None:
+    """状态写成功后的客户群播报。**任何失败都吞掉**（不能连累状态写入）。"""
+    try:
+        from src.web.status_broadcast import broadcast_status_change
+
+        await broadcast_status_change(
+            app,
+            project_id=project_id,
+            project_name=getattr(project, "project_name", None),
+            new_status=new_status,
+            actor=actor,
+        )
+    except Exception:  # noqa: BLE001
+        log.exception("status broadcast crashed (project=%s actor=%s)", project_id, actor)

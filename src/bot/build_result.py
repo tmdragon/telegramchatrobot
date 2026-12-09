@@ -3,8 +3,8 @@
 口径（用户 2026-12-09 拍板）：
 
 - **成功**（webhook 或轮询确认 ``succeeded``）→ 状态从「等待AAB包」改成「等待提审」，
-  并按现有播报规则播报到关联客户群（``note_status_change`` + ``broadcast_pending_changes``：
-  成功才出队、失败告警并保留队列）。
+  播报由 ``status_writer.set_project_status`` 负责（写成功即往该项目的客户群播报一次，
+  见 ``src/web/status_broadcast.py``）。**这里不再入 refresher 待播队列**，否则客户群会收两条。
 - **失败 / 取消 / 对方长时间无结果** → 状态留在「等待AAB包」，**告警管理员群 + 写结构化日志**，
   不自动重试、不改任务数据、**不向客户群发消息**。
 - 构建结果两条路：对方 webhook（``/api/review/build-callback/{key}?token=``）优先；
@@ -143,7 +143,12 @@ async def _poll(gp_client, row: BotBuild) -> Optional[dict]:
 
 
 async def _on_success(app, row: BotBuild, alert_admin=None) -> None:
-    """构建成功 → 状态改「等待提审」+ 按现有规则播报。
+    """构建成功 → 状态改「等待提审」（播报由 status_writer 负责）。
+
+    **播报只走一条路**：`set_project_status`（服务器现版）在状态写成功后会往该项目的
+    客户群播报一次状态变更（``src/web/status_broadcast.py``），所以这里**不能再**把
+    同一个变化塞进 refresher 待播队列 —— 否则客户群会收到两条。
+    播报失败由 status_broadcast 自己告警管理群 + 记 broadcast_log。
 
     **状态写回失败必须告警**（成功构建但状态没改，是最需要人介入的情况之一）：
     告警走调用方传进来的 ``alert_admin``（管理群优先），不能再静默。
@@ -165,16 +170,8 @@ async def _on_success(app, row: BotBuild, alert_admin=None) -> None:
             except Exception:  # noqa: BLE001 —— 告警失败不影响主流程
                 log.exception("bot-build: 管理群告警发送失败（%s）", row.build_key)
         return
-    log.info("bot-build: %s 构建成功，状态已改成「%s」", row.build_key, STATUS_WAITING_SUBMIT)
-    refresher = getattr(app.state, "refresher", None)
-    broadcast_svc = getattr(app.state, "broadcast_svc", None)
-    cache = getattr(app.state, "cache", None)
-    project = cache.get(row.project_id) if cache is not None else None
-    if refresher is not None and project is not None:
-        # 进待播队列 → 由 broadcast_pending_changes 按现有规则发（成功才出队、失败告警留队列）
-        refresher.note_status_change(project)
-    if broadcast_svc is not None and refresher is not None:
-        await broadcast_svc.broadcast_pending_changes(refresher)
+    log.info("bot-build: %s 构建成功，状态已改成「%s」（播报由 status_writer 发出）",
+             row.build_key, STATUS_WAITING_SUBMIT)
 
 
 async def _alert(alert_admin, row: BotBuild, reason: str) -> None:

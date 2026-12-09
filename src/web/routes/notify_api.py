@@ -29,7 +29,11 @@ class NotifyBody(BaseModel):
     对外契约（合作方技术看的就是这个）：
     - **project_id 必填** —— 唯一的项目标识，后台按它在项目列表里定位项目。
     - **apk_url 必填** —— 表里没有 APK 下载地址列，只能由调用方给。
-    - 包名 / 广告信息 **不需要对方传** —— 后台按 project_id 自己从项目列表取，
+    - **package_name 建议传** —— 对方实际打出来的包名，后台拿它跟项目登记的包名做
+      一致性校验（不一致 → 不发客户群、不改状态、只告警管理员群，仍回 200）。
+      不传就无从校验（照旧发送，响应里 package_check=skipped）；消息里的包名
+      始终取后台表里的值，不作为匹配依据。
+    - 广告信息 **不需要对方传** —— 后台按 project_id 自己从项目列表取，
       对方就算传了也不作为消息里的取值来源。
     - machine_configured 表里没有这一列，只能由调用方给（不传显示"未知"）。
     """
@@ -39,7 +43,10 @@ class NotifyBody(BaseModel):
     )
     package_name: Optional[str] = Field(
         default=None,
-        description="包名（兼容字段，不需要传；传了只做一致性校验，不用于匹配）",
+        description=(
+            "对方实际打出来的包名（建议传，用于包名一致性校验；"
+            "与后台登记的包名不一致时不发客户群、不改状态，仍回 200）"
+        ),
     )
     apk_url: str = Field(description="APK 下载地址（必填）")
     ad_info: Optional[str] = Field(
@@ -63,10 +70,12 @@ def require_notify_key(request: Request) -> None:
 
 @router.post("/project", dependencies=[Depends(require_notify_key)])
 async def notify_project(request: Request, body: NotifyBody):
-    """匹配项目 → 渲染消息 → 发到该项目的客户群。
+    """匹配项目 → 校验包名 → 渲染消息 → 发到该项目的客户群。
 
     状态码：
-    - 200 发送成功（或因重复被跳过，仍返回 200 + deduped=true）
+    - 200 发送成功（或因重复被跳过，仍返回 200 + deduped=true）；
+      包名与后台登记不一致时也回 200，但 sent=0、package_check=mismatch，
+      消息不会发到客户群、状态也不会写成「对方验收中」
     - 400 apk_url 缺失 / project_id 缺失
     - 401 KEY 缺失或不匹配
     - 404 项目不存在 / 项目没有关联客户群

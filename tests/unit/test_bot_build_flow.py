@@ -236,6 +236,10 @@ async def test_finished_episode_alerts_instead_of_silently_claiming_notified(tmp
     assert result["ok"] is False and result["reused"] is True
     assert gp.create_calls == []                    # 没有再发请求
     assert alerts and "已结束" in alerts[0] and PROJECT in alerts[0]
+
+
+@pytest.mark.asyncio
+async def test_record_is_saved_before_the_request_is_sent(tmp_path):
     """先落记录再发请求：POST 之后崩溃时，轮询 job 能靠这条记录领养对方的构建。"""
     store = _store(tmp_path)
     episode = datetime.now(timezone.utc)
@@ -271,7 +275,8 @@ def _app(cache_project):
 
 
 @pytest.mark.asyncio
-async def test_success_sets_waiting_submit_and_enqueues_broadcast(tmp_path, monkeypatch):
+async def test_success_sets_waiting_submit_and_broadcasts_once(tmp_path, monkeypatch):
+    """构建成功 → 状态改「等待提审」；播报只由 status_writer 发一次，不重复入 refresher 队列。"""
     store = _store(tmp_path)
     row = _row(store, status="succeeded", result_received=True)
     app = _app(SimpleNamespace(project_id=PROJECT))
@@ -286,8 +291,9 @@ async def test_success_sets_waiting_submit_and_enqueues_broadcast(tmp_path, monk
     stats = await process_open_builds(app, store=store, gp_client=_Gp())
 
     assert written == ["等待提审"]
-    app.state.refresher.note_status_change.assert_called_once()
-    app.state.broadcast_svc.broadcast_pending_changes.assert_awaited_once()
+    # 服务器版 status_writer 写成功后会自己播报一次 → 这里不能再进待播队列，否则客户群两条
+    app.state.refresher.note_status_change.assert_not_called()
+    app.state.broadcast_svc.broadcast_pending_changes.assert_not_awaited()
     assert stats["succeeded"] == 1
     assert store.get(row.build_key).consumed is True
 
