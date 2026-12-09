@@ -13,7 +13,10 @@
 - 画布是 **2D 上下文**（不是 WebGL），headless 直接跑，不需要 Xvfb / GPU 参数。
 - 桌面可能被黑边缩放进画布，**坐标必须每次从截图重新量**，不能写死。
 - PowerShell 控制台是深蓝底（``#012456``）：按像素判断它在不在。
-  **已经开着且是活动窗口时，点它的任务栏图标 = 最小化**，所以要先判断再决定点不点。
+  **已经开着且是活动窗口时，点它的任务栏图标 = 最小化**，所以要先判断再决定动不动它。
+  打开控制台用**键盘**（``Control+Escape`` → 输入 ``powershell`` → 回车）：
+  网页远程桌面**不转发 Win 键**（``Meta+R`` / ``Meta+X`` 实测无反应），任务栏图标位置又因机器而异
+  （战斧云 VPS-005 上点到了搜索框）。点任务栏图标只作为兜底。
 - VPS 上的微软拼音会吃掉带 Shift 的字符之后的字母，回车也会被输入法组合吞掉；
   ``Ctrl+Space`` 能关掉它，但它是**双向开关**，所以由调用方用 canary 判断要不要按。
 - 网页客户端**不桥接浏览器剪贴板**，命令只能靠键盘敲（实测两次 Ctrl+V 都贴不进去）。
@@ -80,6 +83,11 @@ class DesktopState:
 def _is_navy(px: tuple[int, int, int]) -> bool:
     r, g, b = px
     return r < 90 and g < 90 and 40 < b < 160 and b > r + 25
+
+
+def _console_ready(state: "DesktopState") -> bool:
+    """控制台是否已经开着（深蓝像素够多，且能拿到正文里一个可点的点）。"""
+    return state.navy_ratio >= CONSOLE_NAVY_RATIO and state.console_point is not None
 
 
 def analyse(png_bytes: bytes) -> DesktopState:
@@ -286,33 +294,70 @@ class RemoteDesktop:
     async def ensure_console(self) -> DesktopState:
         """保证 PowerShell 控制台可见并拿到焦点。
 
-        控制台已经开着且是活动窗口时，点它的任务栏图标会把它**最小化**，
-        所以先按像素判断；只有真没开才点图标。点完还不开就再点一次（把最小化的拉回来）。
+        打开方式（2026-12-09 在战斧云 VPS-005 上受控实测）：
+
+        1. **主路径：键盘** —— ``Control+Escape`` 打开开始菜单 → 输入 ``powershell`` →
+           等搜索结果出来 → 回车（一次没开就再回一次）。
+           网页远程桌面**不转发 Win 键**（``Meta+R`` / ``Meta+X`` 实测屏幕毫无变化），
+           所以不用 Win 组合键；``Control+Escape`` 是实测可用的。
+        2. **兜底：点任务栏图标**（旧路径）。坐标是按库鸟云桌面量的，
+           战斧云上会点到搜索框——只在键盘路径失败后才用。
+
+        控制台已经开着时**什么都不按**：点任务栏图标会把它最小化。
         """
         state = await self.state()
-        if state.navy_ratio < CONSOLE_NAVY_RATIO or state.console_point is None:
-            log.info(
-                "review: 控制台没开（深蓝占比 %.4f），点任务栏 %s（桌面 rect=%s）",
-                state.navy_ratio, self._taskbar_point(state.rect), state.rect,
-            )
-            await self._click_rel(state.rect, PS_ICON_REL)
-            await self.page.wait_for_timeout(6000)
-            state = await self.state()
-        if state.navy_ratio < CONSOLE_NAVY_RATIO or state.console_point is None:
-            await self._click_rel(state.rect, PS_ICON_REL)
-            await self.page.wait_for_timeout(6000)
-            state = await self.state()
-        if state.navy_ratio < CONSOLE_NAVY_RATIO or state.console_point is None:
-            raise RemoteDesktopError(
-                f"点了任务栏（{self._taskbar_point(state.rect)}）两次也没看到 PowerShell 控制台"
-                f"（深蓝像素占比 {state.navy_ratio:.4f}，判定阈值 {CONSOLE_NAVY_RATIO}）。"
-                "这台机器的任务栏上可能没有固定 PowerShell 图标，"
-                "或者图标位置与库鸟云不同（这个坐标是按库鸟云桌面量的）"
-            )
+        if _console_ready(state):
+            return await self._focus_console(state)
 
+        log.info("review: 控制台没开（深蓝占比 %.4f），先用键盘打开", state.navy_ratio)
+        state = await self._open_console_by_keyboard()
+        if state is None:
+            log.info("review: 键盘没打开控制台，改点任务栏 %s", self._taskbar_point(
+                (await self.state()).rect))
+            state = await self._open_console_by_taskbar()
+        if state is None:
+            seen = await self.state()
+            raise RemoteDesktopError(
+                "没能打开 PowerShell 控制台：按了 Control+Escape → 输入 powershell → 回车（两轮），"
+                f"又点了任务栏（{self._taskbar_point(seen.rect)}）两次，"
+                f"深蓝像素占比仍只有 {seen.navy_ratio:.4f}（判定阈值 {CONSOLE_NAVY_RATIO}）。"
+                "这台机器可能没装 PowerShell、开始菜单搜索被禁用，或桌面还没就绪"
+            )
+        return await self._focus_console(state)
+
+    async def _focus_console(self, state: DesktopState) -> DesktopState:
+        """点一下控制台正文拿焦点（不是点图标）。"""
         await self.page.mouse.click(*state.console_point)
         await self.page.wait_for_timeout(1500)
         return state
+
+    async def _open_console_by_keyboard(self) -> DesktopState | None:
+        """Control+Escape → powershell → 回车。返回打开后的状态；打不开返回 None。"""
+        for _ in range(2):                       # 整轮重试一次
+            await self.press("Control+Escape")
+            await self.page.wait_for_timeout(1500)
+            await self.type_command("powershell", delay=120)
+            await self.page.wait_for_timeout(3000)   # 等搜索结果出来再回车
+            for _ in range(2):                    # 回车一次没开就再回一次
+                await self.press("Enter")
+                await self.page.wait_for_timeout(5000)
+                state = await self.state()
+                if _console_ready(state):
+                    return state
+            await self.press("Escape")            # 关掉开始菜单再试下一轮
+            await self.page.wait_for_timeout(2000)
+        return None
+
+    async def _open_console_by_taskbar(self) -> DesktopState | None:
+        """兜底：点任务栏图标（旧路径，坐标按库鸟云桌面量的）。"""
+        state = await self.state()
+        for _ in range(2):
+            await self._click_rel(state.rect, PS_ICON_REL)
+            await self.page.wait_for_timeout(6000)
+            state = await self.state()
+            if _console_ready(state):
+                return state
+        return None
 
     def _taskbar_point(self, rect: tuple[int, int, int, int]) -> str:
         """这次实际会点到的屏幕坐标（只用于日志与报错）。"""
