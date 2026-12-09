@@ -17,6 +17,9 @@
 - 只有**管理员本人**（``from_user.id == admin_chat_id``，实测该账号就是
   ``@zhuangtailianghao``）发的指令才生效；群里其他任何人（包括客户）发的一律
   **静默忽略**——不回执、不提示、不碰表格。
+- **状态前置校验**：只有当前状态归一化后是 :data:`StatusCode.CLIENT_REVIEW`
+  （「对方验收中」——测试包链接发到客户群后的状态）才能用这条指令；其它状态一律拒绝，
+  不写表格、不改任何东西，并在同群回一句带编号和当前状态的提示（只记日志，不告警）。
 - 编号**模糊匹配**，但候选范围只有**当前这个群关联且启用的项目**：
   忽略大小写、忽略连字符/空格/括号等分隔差异（``pb-0596``、``PB0596``、``PB-0596``
   是同一个）；精确匹配优先；命中多个 → 拒绝并列出候选；命中 0 个 → 提示本群没有。
@@ -205,6 +208,24 @@ async def test_pass_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
     project = cache.get(project_id)
     if project is None:
         await message.reply_text(f"❓ 未找到项目 {project_id}（可能还没同步到后台），状态未改动。")
+        return
+
+    # 2.5) 状态前置校验：只有「对方验收中」（测试包已发到客户群）才能用这条指令。
+    #      以**归一化后**的状态判断（不只比表格原始中文）；不符合一律拒绝，
+    #      不写表格、不改任何东西、不告警（这是正常拦截不是故障），只记一条日志。
+    from src.models.status import normalize
+
+    current_code = normalize(getattr(project, "status_raw", None)) or getattr(project, "status", None)
+    if current_code is not StatusCode.CLIENT_REVIEW:
+        current_text = _status_text(project)
+        log.info(
+            "status_command: 拒绝 %s：当前状态 %s（%s）不是「对方验收中」，状态未改动",
+            project_id, current_text, getattr(current_code, "value", current_code),
+        )
+        await message.reply_text(
+            f"⛔ {project_id} 当前是「{current_text}」，"
+            "只有「对方验收中」的包才能用这条指令，状态未改动。"
+        )
         return
 
     cell = _find_status_cell(project)

@@ -359,3 +359,82 @@ async def test_zero_candidates_replies_group_has_no_match():
 
     assert sheet_repo.calls == []
     assert "本群没有匹配 ZZ-9999 的项目" in update.message.replies[0]
+
+
+# ---------- 8. 状态前置校验：只有「对方验收中」能改 ----------
+
+@pytest.mark.asyncio
+async def test_client_review_project_is_accepted():
+    """当前状态是 CLIENT_REVIEW（对方验收中）→ 正常改。"""
+    project = _project(status=StatusCode.CLIENT_REVIEW)
+    cache = _cache_with(project)
+    store = _Store()
+    context = _context(mappings=[_mapping(PID, GROUP_A)], store=store, cache=cache)
+    update = _Update(text=f"/测试通过 {PID}", user_id=ADMIN_ID, chat_id=GROUP_A)
+
+    await handle_test_pass(update, context)
+
+    assert project.status is TARGET_STATUS
+    assert len(store.audits) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status,raw", [
+    (StatusCode.PUBLISHED, "已上架"),
+    (StatusCode.WAITING_SUBMIT, "等待提审"),
+    (StatusCode.ORDERED, "已下单"),
+    (StatusCode.SECOND_REVIEW, "复审中"),
+    (StatusCode.SUBMITTING, "提审中"),
+])
+async def test_other_statuses_are_rejected_without_touching_anything(status, raw):
+    project = _project(status=status)
+    project.status_raw = raw
+    cache = _cache_with(project)
+    store = _Store()
+    sheet_repo = _SheetRepo()
+    context = _context(mappings=[_mapping(PID, GROUP_A)], sheet_repo=sheet_repo,
+                       store=store, cache=cache)
+    update = _Update(text=f"/测试通过 {PID}", user_id=ADMIN_ID, chat_id=GROUP_A)
+
+    await handle_test_pass(update, context)
+
+    assert sheet_repo.calls == []                       # 不写表格
+    assert project.status is status                      # 状态没被改
+    assert project.status_raw == raw
+    assert store.states == [] and store.audits == []    # 不落库、不写审计
+    assert context.bot_data["bot_service"].alerts == []  # 正常拦截，不告警
+    assert len(update.message.replies) == 1
+    reply = update.message.replies[0]
+    assert PID in reply and raw in reply                # 带编号和当前状态
+    assert "对方验收中" in reply and "状态未改动" in reply
+
+
+@pytest.mark.asyncio
+async def test_rejection_uses_normalized_status_not_raw_text():
+    """判断用归一化结果：表格原始写法是别名（客户测试）也认。"""
+    project = _project(status=StatusCode.CLIENT_REVIEW)
+    project.status_raw = "客户测试"                       # 归一化后是 CLIENT_REVIEW
+    cache = _cache_with(project)
+    context = _context(mappings=[_mapping(PID, GROUP_A)], cache=cache)
+    update = _Update(text=f"/测试通过 {PID}", user_id=ADMIN_ID, chat_id=GROUP_A)
+
+    await handle_test_pass(update, context)
+
+    assert project.status is TARGET_STATUS               # 归一化后是对方验收中 → 允许
+
+
+@pytest.mark.asyncio
+async def test_fuzzy_hit_with_wrong_status_is_rejected():
+    """模糊匹配命中一个状态不符的项目 → 同样拒绝，零写表。"""
+    project = _project(status=StatusCode.PUBLISHED)
+    project.status_raw = "已上架"
+    cache = _cache_with(project)
+    sheet_repo = _SheetRepo()
+    context = _context(mappings=[_mapping(PID, GROUP_A)], sheet_repo=sheet_repo, cache=cache)
+    update = _Update(text="/测试通过 0596", user_id=ADMIN_ID, chat_id=GROUP_A)
+
+    await handle_test_pass(update, context)
+
+    assert sheet_repo.calls == []
+    assert project.status is StatusCode.PUBLISHED
+    assert PID in update.message.replies[0] and "已上架" in update.message.replies[0]
