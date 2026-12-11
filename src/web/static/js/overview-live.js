@@ -291,7 +291,24 @@ async function _tick() {
 
 export function start() {
   _initFromDom();
-  setInterval(_tick, POLL_MS);
+  let timer = null;
+  // 外壳（/shell）里的后台页签不轮询：外壳派 cgr:tab-active {active:false} 就停表。
+  let tabActive = true;
+
+  function _sync() {
+    if (timer) { clearInterval(timer); timer = null; }
+    if (!tabActive || document.hidden) return;
+    timer = setInterval(_tick, POLL_MS);
+  }
+
+  // 切走 → 停表；切回来 → 只重启计时、不立刻刷（要新数据请点「手动刷新」）。
+  document.addEventListener("cgr:tab-active", (ev) => {
+    tabActive = ev.detail?.active !== false;
+    _sync();
+  });
+  document.addEventListener("visibilitychange", _sync);
   // 手动刷新完成时立即拉一次（不等 poll）
   document.addEventListener("cgr:trigger-refresh", _tick);
+
+  _sync();
 }

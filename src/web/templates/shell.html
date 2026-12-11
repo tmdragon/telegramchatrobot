@@ -1,0 +1,30 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>checkGPRobot</title>
+  <link rel="icon" href="data:," />
+  <link rel="stylesheet" href="/static/css/app.css?v={{ asset_version }}" />
+  <script type="module" src="/static/js/shell.js"></script>
+</head>
+<body class="shell-body" data-page="shell">
+  {% include "partials/_sidebar.html" %}
+
+  <div class="main shell-main">
+    {# 顶部状态栏：与页面里那份同一套样式与按钮，行为由 shell-status.js 接管，
+       只作用于「当前页签」那一个 iframe。 #}
+    {% include "partials/_status_bar.html" %}
+
+    <div class="tabbar" id="tabbar" role="tablist" aria-label="已打开的页面">
+      <div class="tabbar__tabs" id="tabbar-tabs"></div>
+    </div>
+
+    <div class="shell-frames" id="shell-frames">
+      <p class="shell-empty" id="shell-empty" hidden>从左侧菜单打开页面。</p>
+    </div>
+  </div>
+
+  <div id="toast-container" class="toast-container" aria-live="polite"></div>
+</body>
+</html>

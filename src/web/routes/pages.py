@@ -151,6 +151,25 @@ async def overview(request: Request):
     )
 
 
+@router.get("/shell", response_class=HTMLResponse)
+async def shell_page(request: Request):
+    """内部页签外壳。
+
+    左侧菜单点开的页面都在这里的 iframe 里开成页签：切页签不丢页面状态
+    （填了一半的表单 / 滚动位置 / 筛选排序），已开的页签存在浏览器 localStorage，
+    F5 之后照样恢复。页面地址本身照旧可以直接打开（行为不变），只是从页面里
+    点左侧菜单会进到这里。
+
+    状态栏由 shell-status.js 接管，只作用于当前页签。
+    """
+    templates = request.app.state.templates
+    return templates.TemplateResponse(
+        request=request,
+        name="shell.html",
+        context={"page_name": "shell", "last_refresh_at": None, "errors": []},
+    )
+
+
 @router.get("/project/{project_id}", response_class=HTMLResponse)
 async def project_detail(request: Request, project_id: str):
     app = request.app
