@@ -234,17 +234,19 @@
       <table class="overview-table" id="overview-table">
         <thead>
           <tr>
-            <th style="width: 14%;">项目编号</th>
-            <th style="width: 22%;">项目名</th>
-            <th style="width: 16%;">当前状态</th>
-            <th style="width: 12%;">回款</th>
-            <th style="width: 14%;">停留</th>
-            <th style="width: 12%;">上线时间</th>
+            <th style="width: 13%;">项目编号</th>
+            <th style="width: 20%;">项目名</th>
+            <th style="width: 14%;">当前状态</th>
+            <th style="width: 10%;">回款</th>
+            <th style="width: 12%;">停留</th>
+            <th style="width: 11%;">上线时间</th>
+            <th style="width: 10%;">机器</th>
             <th style="width: 10%; text-align: right;">操作</th>
           </tr>
         </thead>
         <tbody>
           {% for s in summaries %}
+            {% set m = project_machines.get(s.project_id) %}
             <tr class="overview-row"
                 data-project-id="{{ s.project_id }}"
                 data-status="{{ s.status.value if s.status else 'NONE' }}"
@@ -254,7 +256,11 @@
                 data-store-status="{{ s.last_store_check_result or '' }}"
                 data-store-next="{{ s.next_store_check_at.isoformat() if s.next_store_check_at else '' }}"
                 data-store-url="{{ s.store_url or '' }}"
-                data-published-at="{{ s.published_at.isoformat() if s.published_at else '' }}">
+                data-published-at="{{ s.published_at.isoformat() if s.published_at else '' }}"
+                data-machine-id="{{ m.machine_id if m else '' }}"
+                data-machine-url="{{ m.share_url if m else '' }}"
+                data-machine-pw="{{ ('1' if m.has_password else '0') if m else '' }}"
+                data-machine-count="{{ m.machine_count if m else 0 }}">
               <td>
                 <a href="/project/{{ s.project_id }}" class="overview-row__id">{{ s.project_id }}</a>
                 <span class="platform-chip platform-chip--{{ s.platform }}">
@@ -289,6 +295,21 @@
                   </span>
                 {% else %}
                   <span class="overview-row__published-at overview-row__published-at--empty">—</span>
+                {% endif %}
+              </td>
+              <td class="overview-row__machine-cell">
+                {% if m %}
+                  <span class="overview-row__machine">{{ m.machine_id }}{% if m.machine_count > 1 %}<span class="overview-row__machine-extra" title="这个项目绑了 {{ m.machine_count }} 台机器，默认用编号最小的那台">+{{ m.machine_count - 1 }}</span>{% endif %}</span>
+                  <button type="button" class="vps-open-btn vps-open-btn--row"
+                          data-vps-open="{{ m.machine_id }}"
+                          data-vps-url="{{ m.share_url }}"
+                          data-vps-has-pw="{{ '1' if m.has_password else '0' }}"
+                          data-project-id="{{ s.project_id }}"
+                          {% if not m.share_url %}disabled title="这台机器没有访问链接"{% endif %}>打开 VPS</button>
+                {% else %}
+                  <span class="overview-row__machine overview-row__machine--none">未分配</span>
+                  <button type="button" class="vps-open-btn vps-open-btn--row" disabled
+                          title="这个项目还没有分配机器">打开 VPS</button>
                 {% endif %}
               </td>
               <td style="text-align: right;">
@@ -414,6 +435,41 @@
           btn.disabled = false;
         }
       });
+    });
+  })();
+</script>
+
+<script>
+  // 「打开 VPS」：与项目详情页 / 机器列表页同一套口径 ——
+  // 先在点击事件里**同步**登记剪贴板写入（还在用户手势内），再开新标签页；
+  // 复制写审计（action=vps_password_copied:overview），密码明文只进剪贴板、不进 DOM；
+  // 失败必须提示，不能静默。取密码走既有接口 /api/vps/machines/{id}/password?action=copy。
+  // 用事件委托挂在表上：overview-live.js 动态新增的行同样能点。
+  (function () {
+    const table = document.getElementById("overview-table");
+    if (!table) return;
+    let clip = null;
+    import("/static/js/clipboard.js").then((m) => { clip = m; }).catch((err) => {
+      console.error("clipboard module load failed", err);
+    });
+    table.addEventListener("click", (ev) => {
+      const btn = ev.target.closest("[data-vps-open]");
+      if (!btn || btn.disabled) return;
+      const machineId = btn.dataset.vpsOpen;
+      const url = btn.dataset.vpsUrl || "";
+      if (!clip) {
+        // 模块没加载成功：链接照常打开，但必须告诉用户密码没复制。
+        if (url) window.open(url, "_blank", "noopener,noreferrer");
+        window.alert("已打开链接，但自动复制密码的脚本没加载成功：请到项目详情页点「显示」后手动复制。");
+        return;
+      }
+      clip.openAndCopyPassword({
+        machineId,
+        hasPassword: btn.dataset.vpsHasPw === "1",
+        source: "overview",
+        projectId: btn.dataset.projectId || "",
+      });
+      if (url) window.open(url, "_blank", "noopener,noreferrer");
     });
   })();
 </script>

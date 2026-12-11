@@ -447,6 +447,24 @@ a:hover { text-decoration: underline; }
 }
 .overview-row__view:hover { background: var(--c-primary-soft); text-decoration: none; }
 
+/* 「机器」列：已分配显示系统编号（VPS-010），未分配显示「未分配」。
+   行内「打开 VPS」按钮复用 .vps-open-btn / .vps-open-btn--row（含禁用态），这里只管标签。 */
+.overview-row__machine-cell { white-space: nowrap; }
+.overview-row__machine {
+  display: block;
+  font-size: 12px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: var(--c-text);
+}
+.overview-row__machine--none { color: var(--c-text-subtle); font-weight: 400; }
+.overview-row__machine-extra {
+  margin-left: 4px;
+  font-size: 11px;
+  font-weight: 400;
+  color: var(--c-text-muted);
+}
+
 /* 行变化时的视觉反馈 */
 .overview-row--changed {
   animation: row-flash 1.5s ease-out;

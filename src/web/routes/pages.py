@@ -132,12 +132,18 @@ async def overview(request: Request):
     )
     error_banner_visible = empty_state  # cache 空 → 视为拉取失败
 
+    # 「机器」列：整表批量取一次（机器表 + 绑定表各一遍），不逐行查。
+    # 返回值不含密码明文——点「打开 VPS」时才按机器编号去取并写审计。
+    from src.web.vps_project_machines import project_machine_map
+    project_machines = project_machine_map(getattr(app.state, "vps_machine_store", None))
+
     return templates.TemplateResponse(
         request=request,
         name="overview.html",
         context={
             "page_name": "overview",
             "summaries": summaries,
+            "project_machines": project_machines,
             "last_refresh_at": last_refresh.isoformat() if last_refresh else None,
             "last_refresh_human": last_refresh_human,
             "errors": ["无法连接 Google Sheets，检查凭证"] if error_banner_visible else [],

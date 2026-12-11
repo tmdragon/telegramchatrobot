@@ -27,9 +27,51 @@ function _rowSnapshot(tr) {
     store_status: tr.dataset.storeStatus || "",
     store_next: tr.dataset.storeNext || "",
     store_url: tr.dataset.storeUrl || "",
+    machine_key: _machineKeyFromRow(tr),
     dwell_seconds: Number(tr.querySelector("[data-dwell-seconds]")?.dataset.dwellSeconds || 0),
     el: tr,
   };
+}
+
+/** 「机器」列的指纹：机器编号 / 链接 / 有没有密码 / 台数，任何一项变了都要重画这一格。 */
+function _machineKey(m) {
+  if (!m) return "";
+  return [m.machine_id || "", m.share_url || "", m.has_password ? "1" : "0", m.machine_count || 1].join("|");
+}
+
+function _machineKeyFromRow(tr) {
+  const id = tr.dataset.machineId || "";
+  if (!id) return "";
+  return [id, tr.dataset.machineUrl || "", tr.dataset.machinePw || "0", tr.dataset.machineCount || "1"].join("|");
+}
+
+/** 与 overview.html 服务端渲染保持一致的「机器」单元格。 */
+function _machineCellHtml(m, projectId) {
+  const pid = _escape(projectId || "");
+  if (!m) {
+    return `<span class="overview-row__machine overview-row__machine--none">未分配</span>
+      <button type="button" class="vps-open-btn vps-open-btn--row" disabled
+              title="这个项目还没有分配机器">打开 VPS</button>`;
+  }
+  const extra = (m.machine_count || 1) > 1
+    ? `<span class="overview-row__machine-extra" title="这个项目绑了 ${m.machine_count} 台机器，默认用编号最小的那台">+${m.machine_count - 1}</span>`
+    : "";
+  const disabled = m.share_url ? "" : 'disabled title="这台机器没有访问链接"';
+  return `<span class="overview-row__machine">${_escape(m.machine_id)}${extra}</span>
+    <button type="button" class="vps-open-btn vps-open-btn--row"
+            data-vps-open="${_escape(m.machine_id)}"
+            data-vps-url="${_escape(m.share_url || "")}"
+            data-vps-has-pw="${m.has_password ? "1" : "0"}"
+            data-project-id="${pid}" ${disabled}>打开 VPS</button>`;
+}
+
+function _applyMachine(tr, m, projectId) {
+  tr.dataset.machineId = m ? (m.machine_id || "") : "";
+  tr.dataset.machineUrl = m ? (m.share_url || "") : "";
+  tr.dataset.machinePw = m ? (m.has_password ? "1" : "0") : "";
+  tr.dataset.machineCount = m ? String(m.machine_count || 1) : "0";
+  const cell = tr.children[6];  // 第 7 列 = 机器（在「上线时间」之后、「操作」之前）
+  if (cell) cell.innerHTML = _machineCellHtml(m, projectId);
 }
 
 function _initFromDom() {
@@ -111,6 +153,11 @@ function _diffRow(tr, fresh) {
     dwellEl.textContent = _formatDwell(fresh.dwell_seconds);
     changed = true;
   }
+  // 机器绑定变了（绑了 / 解绑 / 换了链接）→ 重画「机器」格
+  if (_machineKeyFromRow(tr) !== _machineKey(fresh.machine)) {
+    _applyMachine(tr, fresh.machine || null, fresh.project_id);
+    changed = true;
+  }
   if (changed) {
     tr.classList.remove("overview-row--changed");
     void tr.offsetWidth; // restart animation
@@ -123,6 +170,26 @@ function _escape(s) {
     ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 }
 
+function _paymentBadgeHtml(code) {
+  const hit = { PAID: ["paid", "已回款"], UNPAID: ["unpaid", "未回款"] }[code];
+  if (hit) {
+    return `<span class="status-badge status-badge--${hit[0]}" data-payment-code="${code}">
+      <span class="status-badge__dot" aria-hidden="true"></span>
+      <span class="status-badge__name">${hit[1]}</span>
+    </span>`;
+  }
+  return `<span class="status-badge status-badge--unknown" data-payment-code="">
+    <span class="status-badge__dot" aria-hidden="true"></span>
+    <span class="status-badge__name">无记录</span>
+  </span>`;
+}
+
+/** 与服务端 `strftime('%Y-%m-%d %H:%M')` 一致：直接取 ISO 串里的墙上时间，不做时区换算。 */
+function _formatPublishedAt(iso) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})/.exec(String(iso || ""));
+  return m ? `${m[1]}-${m[2]}-${m[3]} ${m[4]}:${m[5]}` : "";
+}
+
 function _createRow(p) {
   const tr = document.createElement("tr");
   tr.className = "overview-row overview-row--new";
@@ -130,15 +197,24 @@ function _createRow(p) {
   tr.dataset.status = p.status || "NONE";
   tr.dataset.name = p.project_name || "";
   tr.dataset.package = p.package_name || "";
+  tr.dataset.payment = p.payment_status || "NONE";
   const dwellSec = p.dwell_seconds || 0;
+  const published = _formatPublishedAt(p.published_at);
+  // 列顺序必须与 overview.html 的表头一致（8 列），否则「机器」格会串列。
   tr.innerHTML = `
     <td><a href="/project/${_escape(p.project_id)}" class="overview-row__id">${_escape(p.project_id)}</a></td>
     <td>${p.project_name
       ? `<span class="overview-row__name">${_escape(p.project_name)}</span>`
       : `<span class="overview-row__name--placeholder">（未命名）</span>`}</td>
     <td>${_badgeHtml(p.status)}</td>
+    <td>${_paymentBadgeHtml(p.payment_status)}</td>
     <td><span class="overview-row__dwell" data-dwell-seconds="${dwellSec}">${_formatDwell(dwellSec)}</span></td>
+    <td>${published
+      ? `<span class="overview-row__published-at" title="${_escape(p.published_at)}">${published}</span>`
+      : `<span class="overview-row__published-at overview-row__published-at--empty">—</span>`}</td>
+    <td class="overview-row__machine-cell">${_machineCellHtml(p.machine || null, p.project_id)}</td>
     <td style="text-align: right;"><a href="/project/${_escape(p.project_id)}" class="overview-row__view">查看 →</a></td>`;
+  _applyMachine(tr, p.machine || null, p.project_id);
   return tr;
 }
 
@@ -202,6 +278,9 @@ async function _tick() {
       store_next: p.next_store_check_at,
       store_url: p.store_url,
       dwell_seconds: p.dwell_seconds,
+      published_at: p.published_at,
+      // 机器：只有编号/链接/有没有密码，没有密码明文（要点按钮时才去取）。
+      machine: p.machine || null,
     }));
     _applyDiff(list);
     bus.dispatchEvent(new CustomEvent("refresh:done", { detail: data }));

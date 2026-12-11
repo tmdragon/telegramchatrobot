@@ -99,6 +99,9 @@ async def get_projects(request: Request):
 
     summaries = cache.list_summaries() if cache else []
     last = cache.last_refresh_at() if cache else None
+    # 「机器」列：整表批量取一次，不逐行查；只有编号/链接/有没有密码，**没有密码明文**。
+    from src.web.vps_project_machines import project_machine_map
+    project_machines = project_machine_map(getattr(app.state, "vps_machine_store", None))
     return {
         "last_refresh_at": last.isoformat() if last else None,
         "projects": [
@@ -113,6 +116,8 @@ async def get_projects(request: Request):
                 "last_store_check_result": s.last_store_check_result,
                 "next_store_check_at": s.next_store_check_at.isoformat() if s.next_store_check_at else None,
                 "published_at": s.published_at.isoformat() if s.published_at else None,
+                # 未分配机器 = null；已分配只给编号/链接/有没有密码。
+                "machine": project_machines.get(s.project_id),
             }
             for s in summaries
         ],
