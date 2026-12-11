@@ -102,20 +102,6 @@ def _machines(request: Request):
     return store
 
 
-def _occupancy_map(request: Request) -> dict[str, dict]:
-    cache = getattr(request.app.state, "cache", None)
-    projects = {p.project_id: p for p in (cache.list_projects() if cache else [])}
-    tasks = request.app.state.store.list_review_tasks()
-    bindings = _machines(request).all_bindings()
-    return {
-        machine_id: machine_occupancy(
-            machine_id=machine_id, bindings=bindings,
-            projects_by_id=projects, tasks=tasks,
-        )
-        for machine_id in bindings
-    }
-
-
 def _view(machine: dict, occupancy: dict, projects: list[str]) -> dict:
     return {
         "machine_id": machine["machine_id"],
@@ -138,15 +124,49 @@ def _view(machine: dict, occupancy: dict, projects: list[str]) -> dict:
     }
 
 
-def _project_details(request: Request, machine_id: str) -> list[dict]:
-    """这台机器绑定的每个项目：编号 + 当前状态 + 占用/空闲 + 原因。"""
+def _occupancy_context(request: Request) -> tuple[dict, list, dict]:
+    """占用判定要的三份数据：项目快照、任务表、机器→项目绑定。
+
+    抽出来只为让列表页**只查一次**：原先 ``list_machines`` 每台机器都重查一遍
+    （19 台机器 ≈ 20 次全表 review_task 查询 + 19 次绑定查询 + 20 次项目遍历）。
+    数据内容与原先逐台查出来的完全一样，只是查的次数少了。
+    """
     cache = getattr(request.app.state, "cache", None)
-    projects_by_id = {p.project_id: p for p in (cache.list_projects() if cache else [])}
+    projects = {p.project_id: p for p in (cache.list_projects() if cache else [])}
     tasks = request.app.state.store.list_review_tasks()
-    bound = _machines(request).projects_of(machine_id)
+    bindings = _machines(request).all_bindings()
+    return projects, tasks, bindings
+
+
+def _occupancy_map(request: Request) -> dict[str, dict]:
+    projects, tasks, bindings = _occupancy_context(request)
+    return {
+        machine_id: machine_occupancy(
+            machine_id=machine_id, bindings=bindings,
+            projects_by_id=projects, tasks=tasks,
+        )
+        for machine_id in bindings
+    }
+
+
+def _project_details_from(bound: list[str], projects_by_id: dict, tasks: list) -> list[dict]:
+    """一台机器绑定的每个项目：编号 + 当前状态 + 占用/空闲 + 原因。
+
+    ``bound`` 用 ``all_bindings()`` 的结果替代逐台 ``projects_of(machine_id)``：
+    前者是 ``ORDER BY machine_id, project_id``、后者是 ``WHERE machine_id=? ORDER BY
+    project_id``，同一台机器取到的 project_id 列表完全一致（都按 project_id 升序）。
+    """
     return [
         project_occupancy_detail(pid, projects_by_id.get(pid), tasks) for pid in bound
     ]
+
+
+def _project_details(request: Request, machine_id: str) -> list[dict]:
+    """这台机器绑定的每个项目：编号 + 当前状态 + 占用/空闲 + 原因（单台用）。"""
+    projects_by_id, tasks, _ = _occupancy_context(request)
+    return _project_details_from(
+        _machines(request).projects_of(machine_id), projects_by_id, tasks
+    )
 
 
 def _apply_projects(request: Request, machine_id: str, project_ids: list[str], rebind: bool) -> list[str]:
@@ -207,16 +227,26 @@ def _apply_projects(request: Request, machine_id: str, project_ids: list[str], r
 def list_machines(request: Request):
     _identity(request)
     store = _machines(request)
-    occupancy = _occupancy_map(request)
-    bindings = store.all_bindings()
+    # 三份数据只查一次，供 19 台机器共用（原先每台机器各查一遍）。
+    projects_by_id, tasks, bindings = _occupancy_context(request)
+    occupancy = {
+        machine_id: machine_occupancy(
+            machine_id=machine_id, bindings=bindings,
+            projects_by_id=projects_by_id, tasks=tasks,
+        )
+        for machine_id in bindings
+    }
     machines = []
     for m in store.list_machines():
+        mid = m["machine_id"]
         view = _view(
             m,
-            occupancy.get(m["machine_id"], {"occupied": False, "projects": [], "reasons": {}}),
-            bindings.get(m["machine_id"], []),
+            occupancy.get(mid, {"occupied": False, "projects": [], "reasons": {}}),
+            bindings.get(mid, []),
         )
-        view["project_details"] = _project_details(request, m["machine_id"])
+        view["project_details"] = _project_details_from(
+            bindings.get(mid, []), projects_by_id, tasks
+        )
         machines.append(view)
     return {"machines": machines}
 
@@ -512,19 +542,35 @@ def delete_machine(request: Request, machine_id: str):
 
 
 @router.get("/machines/{machine_id}/password")
-def reveal_password(request: Request, machine_id: str, project_id: str | None = None):
-    """显示机器的完整访问密码。**每次显示都写审计**（谁/会话、哪台机器、从哪个项目页看的）。
+def reveal_password(
+    request: Request,
+    machine_id: str,
+    project_id: str | None = None,
+    action: str = "reveal",
+    source: str = "",
+):
+    """显示/复制机器的完整访问密码。**每次都写审计**（谁/会话、哪台机器、从哪个页面触发）。
 
     审计里只记编号，不记密码明文。``project_id`` 由项目详情页带上，方便追溯。
+
+    ``action``：``reveal``（默认，原有「显示」按钮）/ ``copy``（「打开 VPS」自动复制）。
+    ``source``：``detail`` 项目详情页 / ``list`` 机器列表页，只在 ``action=copy`` 时记进
+    action 名（``vps_password_copied:<source>``），便于区分密码是从哪个页面流出的。
+    不传这两个参数时行为与改动前完全一致（action 名仍是 ``vps_password_revealed``）。
     """
     actor, actor_id = _identity(request)
     store = _machines(request)
     machine = store.get(machine_id)
     if machine is None or machine["deleted"]:
         raise HTTPException(status_code=404, detail="machine not found")
+    # 复制等于把密码给了人，和「显示」一样必须留痕；区别只在于记成哪个 action。
+    if action == "copy":
+        audit_action = "vps_password_copied:" + ((source or "").strip() or "unknown")
+    else:
+        audit_action = "vps_password_revealed"
     request.app.state.store.append_review_audit(
         ReviewAudit(
-            str(uuid4()), f"vps:{machine_id}", actor, "vps_password_revealed",
+            str(uuid4()), f"vps:{machine_id}", actor, audit_action,
             datetime.now(timezone.utc), actor_id=actor_id,
             after=(project_id or "").strip() or None,
         )

@@ -137,6 +137,20 @@ def main(argv: list[str] | None = None) -> int:
     refresher = BackgroundRefresher(repo, mapping_repo, store, cfg, cache)
     scheduler = build_scheduler(broadcast_svc, scheduler_cfg, refresher=refresher) if bot_service is not None else None
 
+    # 「已上架通报发出后自动发投放信息」：默认关闭
+    # （CHECKGPROBOT_AUTO_PUBLISH_INFO 未设 = 不生效）。
+    # 挂在 broadcast_svc 上，由 broadcast_project 在通报发出之后调用（顺序硬要求）。
+    if broadcast_svc is not None:
+        from src.bot.publish_info import PublishInfoService
+        broadcast_svc.publish_info_svc = PublishInfoService(
+            bot_service=bot_service,
+            gp_packer_client=gp_packer_client,
+            sheet_repo=repo,
+            cache=cache,
+            admin_broadcast_chats=scheduler_cfg.admin_broadcast_chats,
+            admin_chat_id=int(cfg.admin_chat_id),
+        )
+
     # 提审自动化 worker（默认关）。开了才注册定时任务；服务器上还要装 Playwright + Chromium。
     # registry 必须和路由共用同一个实例：worker 等回执、路由投递回执。
     from src.review.vps_report import ReportRegistry

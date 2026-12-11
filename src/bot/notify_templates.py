@@ -16,6 +16,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Optional
 
+from src.bot.markdown_links import render_url_value
 from src.bot.templates import DISPLAY_TZ, escape_code_entity, escape_markdown_v2
 
 MACHINE_DONE = "✅ 已完成"
@@ -56,13 +57,12 @@ def render_notify_message(
     name = escape_markdown_v2(project_name or "（未命名）")
     pid = escape_code_entity(project_id)
     pkg = escape_code_entity(package_name or "—")
-    url = escape_code_entity(apk_url or "—")
     ad = escape_code_entity(ad_info or "—")
 
     lines = [
         f"📦 *`{pid}` {name}*",
         f"▸ 包名：`{pkg}`",
-        f"▸ APK 下载地址：`{url}`",
+        f"▸ APK 下载地址：{render_url_value(apk_url)}",
         f"▸ AD 信息：`{ad}`",
         f"▸ 机器配置：{machine_text(machine_configured)}",
     ]

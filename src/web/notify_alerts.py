@@ -11,6 +11,7 @@
 from __future__ import annotations
 
 import asyncio
+import inspect
 import logging
 from datetime import datetime, timezone
 from typing import Optional
@@ -99,7 +100,12 @@ async def _send_alert(app, text: str, *, key: str) -> list[str]:
         ok = False
         error: Optional[str] = None
         try:
-            await bot_service.send_message(chat_id, text)
+            resilient = getattr(bot_service, "send_message_resilient", None)
+            # 只有真的异步方法才用降级通道；MagicMock 自动生成的属性不是协程函数。
+            if inspect.iscoroutinefunction(resilient):
+                await resilient(chat_id, text)
+            else:
+                await bot_service.send_message(chat_id, text)
             sent.append(chat_id)
             ok = True
         except Exception as e:  # noqa: BLE001

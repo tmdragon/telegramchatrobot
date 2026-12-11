@@ -27,7 +27,11 @@ from typing import Any
 
 KIND_CANARY = "canary"
 KIND_REPORT = "report"
-KINDS = (KIND_CANARY, KIND_REPORT)
+# 输入法前置检查（2026-12-11）：检查与移除各用一枚令牌、各走一条路由。
+# 分开是为了不让上一轮迟到的回执被下一轮当成自己的结果。
+KIND_IME_CHECK = "ime-check"
+KIND_IME_REMOVE = "ime-remove"
+KINDS = (KIND_CANARY, KIND_REPORT, KIND_IME_CHECK, KIND_IME_REMOVE)
 
 # 令牌寿命：AAB 下载走代理要 1–2 分钟，留足余量；过期后只能人工重跑。
 DEFAULT_TTL_SECONDS = 1800

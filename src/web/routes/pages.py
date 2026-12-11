@@ -11,6 +11,7 @@ from fastapi.responses import HTMLResponse
 
 from src.models.project import Field, Project, SheetView
 from src.bot import templates as bot_templates
+from src.web.mapping_cache import load_mappings
 
 router = APIRouter()
 
@@ -236,9 +237,9 @@ async def mappings(request: Request):
     templates = app.state.templates
     cache = app.state.cache
 
-    # mapping_repo.load_all 是同步 gspread → to_thread
+    # mapping_repo.load_all 是同步 gspread → to_thread（缓存层内部已经 to_thread 了）
     try:
-        mappings_list = await asyncio.to_thread(mapping_repo.load_all)
+        mappings_list = await load_mappings(app, mapping_repo, "load_all")
     except Exception as e:  # noqa: BLE001
         return templates.TemplateResponse(
             request=request, name="mappings.html",
@@ -274,7 +275,7 @@ async def groups_page(request: Request):
     cache = app.state.cache
 
     try:
-        groups_list = await asyncio.to_thread(mapping_repo.load_all_grouped)
+        groups_list = await load_mappings(app, mapping_repo, "load_all_grouped")
     except Exception as e:  # noqa: BLE001
         return templates.TemplateResponse(
             request=request, name="groups.html",

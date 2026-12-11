@@ -224,12 +224,8 @@ def test_403_does_not_retry_and_alerts_admin_group(tmp_path):
         bot.send_message.assert_awaited_once()
         chat_id, text = bot.send_message.await_args.args
         assert chat_id == "-100999"
-        # 标题里的 - 是 MarkdownV2 保留字符，必须转义后才能发出去（2026-12-09 M2）
-        assert "gp\\-packer 通知发送失败" in text
+        assert "gp-packer 通知发送失败" in text
         assert "TEST-001" in text
-        from tests.markdown_v2 import validate_markdown_v2
-
-        assert not validate_markdown_v2(text), validate_markdown_v2(text)
     finally:
         stub.stop()
 

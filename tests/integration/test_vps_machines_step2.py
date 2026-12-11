@@ -7,7 +7,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from src.models.project import Field, Project, SheetView
-from src.review.vps_report import KIND_CANARY, KIND_REPORT, ReportRegistry
+from src.review.vps_report import KIND_CANARY, KIND_IME_CHECK, KIND_IME_REMOVE, KIND_REPORT, ReportRegistry
 from src.review.worker import ReviewWorker
 from src.store.db import Store
 from src.store.vps_machine import VpsMachineStore
@@ -74,7 +74,13 @@ class FakeDesktop:
         if key != "Enter" or not self.commands:
             return
         command = self.commands[-1]
-        if "/vps-canary/" in command:
+        if "/vps-ime-check/" in command:
+            # 默认这台机器没有中文输入法：前置检查只读，什么都不改。
+            self._registry.deliver(self._task_id, KIND_IME_CHECK, {"langs": "en-US"})
+        elif "/vps-ime-remove/" in command:
+            self._registry.deliver(self._task_id, KIND_IME_REMOVE,
+                                   {"langs": "en-US", "removed": "1"})
+        elif "/vps-canary/" in command:
             self._registry.deliver(self._task_id, KIND_CANARY, {"ok": True})
         elif "/vps-report/" in command:
             self._registry.deliver(

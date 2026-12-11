@@ -12,7 +12,12 @@ function _isAutoOn() {
 function _pageUrl() {
   const page = document.body.dataset.page || "overview";
   switch (page) {
-    case "overview": return "/api/projects";
+    // overview 的数据刷新由 overview-live.js 的 30s 轮询独家负责（它做行级 diff 更新 DOM，
+    // 并自己 emit refresh:done）。这里再每 60s 拉一次同一个 /api/projects 是纯重复：
+    // 白多传一份 ~87KB JSON，而它 dispatch 的 refresh:start / refresh:done /
+    // cgr:data-refreshed 目前没有任何监听者（grep 过：只有 dispatch 方）。
+    // 所以 overview 不再起轮询；手动刷新按钮（manual:refresh）照常工作。
+    case "overview": return null;
     case "detail":   return `/api/projects/${encodeURIComponent(document.querySelector("[data-project-id]")?.dataset.projectId || "")}`;
     case "mappings": return "/api/mappings";
     default:         return null;

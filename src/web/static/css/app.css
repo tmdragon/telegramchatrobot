@@ -1667,6 +1667,15 @@ a.chip:hover {
   padding: 2px 10px; font-size: 13px; color: var(--c-surface); background: var(--c-primary);
   border: 1px solid var(--c-primary); border-radius: var(--r-sm); text-decoration: none;
 }
+/* 机器列表行内的「打开 VPS」：<button> 版（不是 <a>），要补 cursor 与禁用态。 */
+.vps-open-btn--row {
+  display: block; margin-top: 4px; padding: 2px 8px; font-size: 12px;
+  font-family: inherit; cursor: pointer; white-space: nowrap;
+}
+.vps-open-btn--row:disabled {
+  color: var(--c-text-subtle); background: var(--c-surface-2);
+  border-color: var(--c-border); cursor: not-allowed;
+}
 .vps-pw { display: inline-flex; align-items: center; gap: 4px; }
 .vps-pw__value { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 13px; }
 .vps-pw__reveal, .vps-pw__copy {
@@ -1686,3 +1695,28 @@ a.chip:hover {
 .vps-src-hint { margin-top: 4px; font-size: 12px; color: var(--c-text-muted); display: flex; flex-wrap: wrap; gap: 4px; align-items: center; }
 .vps-src-hint[hidden] { display: none !important; }
 .vps-src-hint__label { color: var(--c-text-subtle); }
+/* 机器列表：空闲情况汇总（空闲 / 占用 / 共几台） */
+.vps-summary {
+  display: flex; flex-wrap: wrap; align-items: center; gap: var(--s-2);
+  margin: 0 0 var(--s-2); padding: var(--s-2) var(--s-3);
+  font-size: 13px; background: var(--c-surface-2);
+  border: 1px solid var(--c-border-soft); border-radius: var(--r-sm);
+}
+.vps-summary[hidden] { display: none !important; }
+.vps-summary__item { white-space: nowrap; color: var(--c-text-muted); }
+.vps-summary__item b { font-size: 15px; color: var(--c-text); }
+.vps-summary__item--idle b { color: var(--c-success); }
+.vps-summary__item--busy b { color: var(--c-warning); }
+.vps-summary__sep { color: var(--c-text-subtle); }
+/* 表头点击排序：整格可点，默认显示淡的「⇅」，当前排序列显示 ▲/▼ 并高亮 */
+.vps-table thead th[data-sort-col] { padding: 0; cursor: pointer; }
+.vps-sort-btn {
+  display: flex; align-items: center; gap: 4px; width: 100%;
+  padding: 6px 8px; font: inherit; color: inherit; text-align: left;
+  background: none; border: none; cursor: pointer;
+}
+.vps-sort-btn:hover { background: var(--c-border-soft); color: var(--c-text); }
+.vps-sort-ind::after { content: '⇅'; font-size: 11px; opacity: 0.35; }
+.vps-table thead th[aria-sort="ascending"] .vps-sort-ind::after { content: '▲'; opacity: 1; color: var(--c-primary); }
+.vps-table thead th[aria-sort="descending"] .vps-sort-ind::after { content: '▼'; opacity: 1; color: var(--c-primary); }
+.vps-table thead th.vps-th--sorted { color: var(--c-text); box-shadow: inset 0 -2px 0 var(--c-primary); }

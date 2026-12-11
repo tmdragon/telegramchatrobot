@@ -368,8 +368,15 @@ class RemoteDesktop:
     # ---------- 输入 ----------
 
     async def type_command(self, text: str, *, delay: int = 120) -> None:
-        """逐字符敲命令。延时是必须的：太快会丢字。"""
-        await self.page.keyboard.type(text, delay=delay)
+        """逐字符敲命令。延时是必须的：太快会丢字。
+
+        2026-12-11 起改走 :func:`src.review.typing.type_text`：网页远程桌面不转发
+        ``keyboard.type()`` 的 Shift 修饰，大写和 ``:`` ``?`` ``|`` ``$`` 等符号会被敲成
+        没加 Shift 的样子（实测与原因见该模块 docstring）。
+        """
+        from src.review.typing import type_text
+
+        await type_text(self.page, text, gap=delay / 1000)
         await self.page.wait_for_timeout(1200)
 
     async def press(self, key: str) -> None:

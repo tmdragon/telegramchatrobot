@@ -23,7 +23,7 @@ from fastapi import HTTPException
 
 from src.bot.notify_templates import render_notify_message
 from src.web.notify_alerts import alert_ad_conflict
-from src.web.notify_delivery import deliver
+from src.web.notify_delivery import alert_delivery_problem, deliver
 from src.web.notify_package_check import guard_package_name
 from src.web.notify_resolve import resolve_chat_ids, resolve_project
 from src.web.notify_status import mark_client_review
@@ -153,6 +153,16 @@ async def dispatch_notify(app, body) -> dict:
     sent = delivery["sent"]
     failed = delivery["failed"]
     errors = delivery["errors"]
+
+    if failed or delivery.get("degraded"):
+        try:
+            await alert_delivery_problem(
+                app, project_id=project.project_id, dedup_key=key,
+                sent=sent, failed=failed, errors=errors,
+                degraded=delivery.get("degraded") or [],
+            )
+        except Exception:  # noqa: BLE001 —— 告警失败不能盖掉主流程结果
+            log.exception("notify delivery alert failed")
 
     if failed:
         raise HTTPException(

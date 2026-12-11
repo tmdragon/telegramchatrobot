@@ -429,11 +429,16 @@ async def info_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
 
     # 2) 提取字段(从 sheets[*].fields[*].recognized_as 找)
     # 每个 recognized_as 取第一个非空值
-    found: dict[str, str] = {}
-    for sv in p.sheets:
-        for f in sv.fields:
-            if f.recognized_as and f.value and f.recognized_as not in found:
-                found[f.recognized_as] = str(f.value).strip()
+    # 2) 提取字段 + 渲染:与「已上架后自动发送投放信息」共用同一套逻辑
+    #    (src/bot/delivery_info.py),避免两条链路的字段/格式漂移。
+    from src.bot.delivery_info import (
+        collect_fields,
+        missing_fields,
+        render_delivery_info,
+        render_missing_message,
+    )
+
+    found = collect_fields(p)
 
     # 2.5) 控制点:只服务于已上架(PUBLISHED)项目。
     # 其他状态(制作中/已下架/未知)不返回投放参数,
@@ -449,50 +454,15 @@ async def info_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         )
         return
 
-    # 期望字段(显示用中文标签)
-    expected = [
-        ("project_id", "项目编号"),
-        ("package_name", "包名"),
-        ("class_name", "类名"),
-        ("sha1", "SHA-1"),
-        ("sha256", "SHA-256"),
-        ("hash_value", "hash值"),
-        ("privacy_policy", "隐私政策"),
-        ("store_url", "投放地址"),
-    ]
-    missing = [(key, label) for key, label in expected if key not in found or not found[key]]
+    # 期望字段与渲染都在 delivery_info 里(手动 /info 与自动发送共用)
+    missing = missing_fields(found)
 
     if missing:
-        missing_labels = ", ".join(label for _, label in missing)
-        await _reply_plain(
-            update,
-            f"{p.project_id} 项目投放信息提取失败\n"
-            f"缺失 {missing_labels} 信息，请补充",
-        )
+        await _reply_plain(update, render_missing_message(p.project_id, missing))
         return
 
-    # 3) 渲染(对齐:用户给的格式里,"包       名" 中间 7 空格,对应 "项目编号" 4 字符 → 间距匹配 4 字符)
-    # SHA-256: 用 ":" 后无空格,跟其他 label 后 ":" 不一致(用户原样)
-    labels = [
-        ("项目编号:", found["project_id"]),
-        ("包       名:", found["package_name"]),
-        ("类       名:", found["class_name"]),
-        ("SHA-1    :", found["sha1"]),
-        ("SHA-256:", found["sha256"]),
-        ("hash值   :", found["hash_value"]),
-        ("隐私政策:", found["privacy_policy"]),
-        ("投放地址:", found["store_url"]),
-    ]
-    sep = "--------------------" + f"{p.project_id}项目投放信息如下" + "--------------------"
-    footer = "----------------------------------------------------------"
-    lines = [sep]
-    for key, value in labels:
-        lines.append(f"{key}{value}")
-    lines.append(footer)
-    # 用 _reply_plain(纯文本)而不是 _reply(MarkdownV2)
-    # 因为字段值里的 . (在 SHA-1: A1:83:FC:CE:B0:...) 是 MarkdownV2 保留字符,
-    # 会让 parse_mode 解析失败导致消息发不出去。
-    await _reply_plain(update, "\n".join(lines))
+    # 渲染纯文本(不是 MarkdownV2):字段值里的 . ( 等是保留字符,带 parse_mode 会被拒收
+    await _reply_plain(update, render_delivery_info(p.project_id, found))
 
 
 async def settle_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:

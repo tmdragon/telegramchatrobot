@@ -449,6 +449,10 @@ class ReviewWorker:
                     # 也得让 VPS 再下载一次（步骤状态保持不变，只是不再重标记）。
                     if need_download:
                         current = self._begin(by_key, "download_aab_on_vps")
+                    # 固定前置步骤（2026-12-11）：先确认这台机器没有中文输入法，
+                    # 有就移除、只留英文；没有就什么都不改。失败则显式报错，不敲业务命令。
+                    ime = await self._vps.ensure_english_ime(desktop, task_id)
+                    self._audit_ime(task_id, ime)
                     await self._vps.ensure_clean_input(desktop, task_id)
                     payload = await self._vps.download_and_report(desktop, task_id, link)
                     if current is not None:
@@ -466,3 +470,24 @@ class ReviewWorker:
             if current is not None:
                 self._finish(current, "failed", error=message)
             raise WorkerError(message) from exc
+
+    def _audit_ime(self, task_id: str, ime: dict) -> None:
+        """把输入法检查/移除的结论写进审计（只追加）。写不进去只记 WARNING，不连累任务。"""
+        try:
+            from datetime import datetime, timezone
+            from uuid import uuid4
+
+            from src.models.review import ReviewAudit
+
+            store = self._workflow.store
+            now = datetime.now(timezone.utc)
+            changed = bool(ime.get("changed"))
+            store.append_review_audit(ReviewAudit(
+                str(uuid4()), task_id, ACTOR,
+                "ime_removed" if changed else "ime_check_clean",
+                now,
+                before=str(ime.get("before") or "")[:200] or None,
+                after=str(ime.get("langs") or "")[:200] or None,
+            ))
+        except Exception:  # noqa: BLE001
+            log.warning("review-worker: 输入法结论写审计失败（task=%s）", task_id, exc_info=True)

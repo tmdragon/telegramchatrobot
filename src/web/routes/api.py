@@ -17,6 +17,7 @@ from src.models.status import normalize as normalize_status
 from src.sheets.repo import WriteVerificationError
 from src.web.artifact_links import describe_expiry
 from src.web.cache import LOCKED_RECOGNIZED_AS, SECRET_RECOGNIZED_AS
+from src.web.mapping_cache import load_mappings, refresh_mappings
 from src.web.rename import RenameConflict, RenameError, rename_project
 from src.web.vps_info import describe_access
 
@@ -951,6 +952,10 @@ async def put_project_id(request: Request, project_id: str, body: RenameProjectB
     except Exception as e:  # noqa: BLE001
         log.exception("rename failed (%s -> %s)", project_id, body.new_project_id)
         raise HTTPException(status_code=502, detail=f"rename failed: {e}")
+    finally:
+        # 改号会级联写映射表；失败时已尝试回滚但回滚可能不完全，
+        # 所以无论成败都立刻回源换掉缓存——宁可保存慢一点，也不能让页面显示旧编号。
+        await refresh_mappings(app)
 
     return {
         "ok": True,
@@ -978,11 +983,11 @@ def _sheet_write_error(e: Exception) -> HTTPException:
 
 @router.get("/mappings")
 async def get_mappings(request: Request):
-    """返回所有映射。同步 IO 走 asyncio.to_thread。"""
+    """返回所有映射。同步 IO 走 asyncio.to_thread（缓存层内部已 to_thread）。"""
     app = request.app
     mapping_repo = app.state.mapping_repo
     try:
-        items = await asyncio.to_thread(mapping_repo.load_all)
+        items = await load_mappings(app, mapping_repo, "load_all")
     except Exception as e:  # noqa: BLE001
         raise HTTPException(status_code=502, detail=f"mapping load failed: {e}")
     return {
@@ -1044,6 +1049,7 @@ async def post_mapping(request: Request, body: MappingCreateBody):
         await asyncio.to_thread(store.save_mapping_snapshot, mapping)
     except Exception as e:  # noqa: BLE001
         raise HTTPException(status_code=502, detail=f"write failed: {e}")
+    await refresh_mappings(app)  # 写完立刻回源：下一次打开页面要看到这条新映射，且不用等
     return {
         "project_id": mapping.project_id,
         "chat_id": mapping.chat_id,
@@ -1082,6 +1088,7 @@ async def put_mapping(request: Request, project_id: str, body: MappingUpdateBody
         await asyncio.to_thread(store.save_mapping_snapshot, updated)
     except Exception as e:  # noqa: BLE001
         raise HTTPException(status_code=502, detail=f"write failed: {e}")
+    await refresh_mappings(app)  # 写完立刻回源：下一次打开页面要看到改后的值，且不用等
     return {
         "project_id": updated.project_id,
         "chat_id": updated.chat_id,
@@ -1109,6 +1116,7 @@ async def delete_mapping(request: Request, project_id: str):
     existing = next((m for m in existing_list if m.project_id == project_id), None)
     if existing is not None:
         await asyncio.to_thread(store.save_mapping_snapshot, existing)
+    await refresh_mappings(app)  # 写完立刻回源：下一次打开页面要看到这条已停用，且不用等
     return {
         "project_id": project_id,
         "enabled": False,
@@ -1181,7 +1189,7 @@ async def get_groups(request: Request):
     app = request.app
     mapping_repo = app.state.mapping_repo
     try:
-        mappings = await asyncio.to_thread(mapping_repo.load_all)
+        mappings = await load_mappings(app, mapping_repo, "load_all")
     except Exception as e:  # noqa: BLE001
         log.exception("mapping load failed for /api/groups")
         raise HTTPException(status_code=502, detail=f"mapping load failed: {e}")
@@ -1358,6 +1366,7 @@ async def post_groups_manage(request: Request, body: NewGroupBody):
     except Exception as e:  # noqa: BLE001
         log.exception("create_group failed (chat_id=%s)", chat_id)
         raise _sheet_write_error(e)
+    await refresh_mappings(app)  # 写完立刻回源
     return {"chat_id": chat_id, "project_id": project_id, "note": body.note.strip(), "enabled": body.enabled}
 
 
@@ -1378,6 +1387,7 @@ async def put_groups_manage(request: Request, chat_id: str, body: UpdateGroupBod
     except Exception as e:  # noqa: BLE001
         log.exception("update_group failed (chat_id=%s)", chat_id)
         raise _sheet_write_error(e)
+    await refresh_mappings(app)  # 写完立刻回源
     return {"chat_id": chat_id, "note": body.note.strip(), "enabled": body.enabled}
 
 
@@ -1393,6 +1403,7 @@ async def delete_groups_manage(request: Request, chat_id: str):
     except Exception as e:  # noqa: BLE001
         log.exception("disable_group failed (chat_id=%s)", chat_id)
         raise _sheet_write_error(e)
+    await refresh_mappings(app)  # 写完立刻回源
     return {"chat_id": chat_id, "deleted": True}
 
 
@@ -1415,6 +1426,7 @@ async def put_groups_manage_projects(request: Request, chat_id: str, body: Updat
     except Exception as e:  # noqa: BLE001
         log.exception("set_group_projects failed (chat_id=%s)", chat_id)
         raise _sheet_write_error(e)
+    await refresh_mappings(app)  # 写完立刻回源
     return {"chat_id": chat_id, "project_ids": body.project_ids}
 
 
@@ -1564,6 +1576,9 @@ async def post_project(request: Request, body: NewProjectBody):
         except Exception as e:  # noqa: BLE001
             log.exception("mapping upsert failed for new project %s", pid)
             # sheet 已经写了,mapping 失败不回滚(让用户手动修复)
+        finally:
+            # 无论成功失败都立刻回源：失败时可能只写了一半，缓存里的旧映射不能继续用。
+            await refresh_mappings(app)
 
     # 4. 刷新 cache(整张 sheet 重读,确保一致)
     try:
@@ -1587,6 +1602,29 @@ async def post_project(request: Request, body: NewProjectBody):
                 await broadcast_svc.broadcast_pending_changes(refresher)
             except Exception:  # noqa: BLE001
                 log.exception("broadcast after project create failed (project=%s)", pid)
+
+            # 2026-12-10（TTR-6546 / TTR-0677 双播）：新建项目不写 project_state，
+            # 而重启后的第一次 refresh 用库里的 project_state 当旧状态 —— 库里没有这行
+            # 就被判成「变化」再播一遍。这里在**真的播出去之后**补写一行；
+            # 播报之前就写的话，进程若在发送前挂掉，这条变化会被永久吞掉。
+            try:
+                from src.web import broadcast_dedup
+
+                if broadcast_dedup.already_sent(pid, new_p.status):
+                    _store = getattr(app.state, "store", None)
+                    if (
+                        _store is not None
+                        and new_p.status is not None
+                        and new_p.status_changed_at is not None
+                    ):
+                        await asyncio.to_thread(
+                            _store.upsert_project_state,
+                            new_p.project_id,
+                            new_p.status.value,
+                            new_p.status_changed_at,
+                        )
+            except Exception:  # noqa: BLE001
+                log.exception("project_state upsert failed after create (project=%s)", pid)
 
     # 5. 写对账表(可选:如果配了 reconciliation sheet 且传了 amount)
     #    对账表失败不阻塞项目创建,只记日志

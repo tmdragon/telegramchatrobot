@@ -14,8 +14,11 @@ import logging
 import re
 
 from src.review.console import ConsoleError, focus_console
+from src.review.ime import check_command, has_chinese, remove_command
 from src.review.vps_report import (
     KIND_CANARY,
+    KIND_IME_CHECK,
+    KIND_IME_REMOVE,
     KIND_REPORT,
     ReportRegistry,
     TokenError,
@@ -27,6 +30,8 @@ log = logging.getLogger(__name__)
 CANARY_TIMEOUT = 25.0
 # AAB 60MB 走代理约 1–2 分钟；留足余量，超时就当失败。
 REPORT_TIMEOUT = 900.0
+# 输入法检查/移除只是查一次语言列表再 curl 一下；给 40 秒足够走完三轮 Ctrl+Space 兜底。
+IME_TIMEOUT = 40.0
 
 _SHA256_RE = re.compile(r"^[0-9a-fA-F]{64}$")
 
@@ -174,3 +179,85 @@ class VpsOps:
         expected_sha = str(link["sha256"]).upper()
         if sha.upper() != expected_sha:
             raise VpsError("SHA256 与后台权威值不符")
+
+    # ---------- 输入法前置检查 ----------
+
+    async def ensure_english_ime(self, desktop, task_id: str) -> dict:
+        """敲业务命令之前：机器上有中文输入法就先移除、只留英文；没有就**什么都不改**。
+
+        返回 ``{"langs": <最终语言列表>, "before": <检查时看到的>, "changed": bool}``。
+
+        检查失败、移除失败、移除后仍有中文 —— 一律抛 :class:`VpsError`，**绝不让任务
+        接着去敲业务命令**（2026-12-11 用户拍板：输入法前置检查是固定步骤）。
+        """
+        try:
+            await focus_console(desktop)
+        except ConsoleError as exc:
+            raise VpsError(str(exc)) from exc
+
+        checked = await self._ime_round(desktop, task_id, KIND_IME_CHECK, check_command)
+        before = str(checked.get("langs") or "")
+        if not has_chinese(before):
+            log.info("review-worker: 输入法检查通过（%s），没有中文输入法，什么都不改", before)
+            return {"langs": before, "before": before, "changed": False}
+
+        log.warning("review-worker: 检测到中文输入法（%s），移除并只保留英文", before)
+        removed = await self._ime_round(desktop, task_id, KIND_IME_REMOVE, remove_command)
+        after = str(removed.get("langs") or "")
+        if has_chinese(after):
+            raise VpsError(
+                f"移除中文输入法后语言列表里仍有中文（{after}），不能继续敲业务命令"
+            )
+        log.warning("review-worker: 中文输入法已移除（%s → %s）", before, after)
+        return {"langs": after, "before": before, "changed": True}
+
+    async def _ime_round(self, desktop, task_id: str, kind: str, build) -> dict:
+        """敲一条命令、等回执；收不到就按一次 ``Ctrl+Space`` 再试。
+
+        与 canary 同一个道理：``Ctrl+Space`` 是双向开关，三次尝试覆盖「开/关」两种输入法
+        状态——前置步骤自己敲的命令也可能被中文输入法吃掉。
+        """
+        label = "检查" if kind == KIND_IME_CHECK else "移除"
+        self._registry.reset_arrivals(task_id, kind)
+        for attempt in range(3):
+            try:
+                token = mint_token(self._secret, task_id, kind)
+            except TokenError as exc:
+                raise VpsError(str(exc)) from exc
+            self._registry.expect(task_id, kind)
+            await desktop.type_command(
+                build(token=token, url=self.callback_url(kind, task_id))
+            )
+            await desktop.press("Enter")
+            got = await self._registry.wait(task_id, kind, IME_TIMEOUT)
+            self._registry.forget(task_id, kind)
+            if got is not None:
+                error = str(got.get("error") or "").strip()
+                if error:
+                    raise VpsError(f"输入法{label}失败：VPS 回报 {error}")
+                return got
+            stats = self._registry.arrivals(task_id, kind)
+            log.warning(
+                "review-worker: 输入法%s第 %d 次没等到回执（服务端收到 %d 次，其中被拒 %d 次）",
+                label, attempt + 1, stats["total"], stats["rejected"],
+            )
+            if attempt < 2:
+                await desktop.press("Control+Space")
+                await asyncio.sleep(1.5)
+        raise VpsError(self._ime_failure(task_id, kind))
+
+    def _ime_failure(self, task_id: str, kind: str) -> str:
+        """把「没收到 / 收到但被拒 / 收到过但没等到」三种情况分开写。"""
+        label = "检查" if kind == KIND_IME_CHECK else "移除"
+        stats = self._registry.arrivals(task_id, kind)
+        if stats["total"] == 0:
+            return (
+                f"输入法{label}失败：服务端一次都没收到请求——"
+                "命令没敲进控制台，或 VPS 上的 curl 没发出去 / 网络不通"
+            )
+        if stats["accepted"] == 0:
+            return (
+                f"输入法{label}失败：服务端收到 {stats['total']} 次请求但全部被拒"
+                "（令牌无效、已用过，或任务不存在）"
+            )
+        return f"输入法{label}失败：服务端收到过请求，但回执没等到（疑似令牌已被消费或超时）"

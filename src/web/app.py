@@ -10,8 +10,11 @@ Phase 3：增加 lifespan context manager，启动 BotService + Scheduler，
 from __future__ import annotations
 
 from contextlib import asynccontextmanager
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Optional
+
+import asyncio
 
 from fastapi import FastAPI
 from fastapi.responses import JSONResponse
@@ -97,6 +100,28 @@ def create_app(
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         # === 启动 ===
+        # 默认线程池只有 min(32, cpu+4) 个槽（这台 4 核机器 = 8）。并发打 /api/mappings
+        # 这类要等 Google Sheets 的请求时，8 个槽占满后剩下的只能排队
+        # （实测 12 并发时后 4 个排到 2.8s）。加大到 16 降低排队概率。
+        # SQLite 安全性不变：每个线程都通过 Store._conn() 现开自己的连接，
+        # sqlite3.connect 默认带 5 秒 busy timeout，写冲突由 SQLite 文件锁串行化，
+        # 线程数变多不改变「每线程独立连接」这个模型。
+        loop = asyncio.get_running_loop()
+        loop.set_default_executor(
+            ThreadPoolExecutor(max_workers=16, thread_name_prefix="cgr-io")
+        )
+
+        # 映射缓存：注册两个整表读取、预热一次、起后台周期刷新。
+        # 预热失败（Sheets 暂时连不上）只记日志，不影响启动。
+        mapping_cache = getattr(app.state, "mapping_cache", None)
+        if mapping_cache is not None and mapping_cache.enabled:
+            try:
+                await mapping_cache.start({
+                    "load_all": mapping_repo.load_all,
+                    "load_all_grouped": mapping_repo.load_all_grouped,
+                })
+            except Exception as e:  # noqa: BLE001
+                print(f"[warn] 映射缓存启动失败，页面首次打开会回源: {e}")
         if bot_service is not None:
             try:
                 # 1) build + validate token（不动事件循环）
@@ -146,6 +171,11 @@ def create_app(
             yield
         finally:
             # === 关闭 ===
+            if mapping_cache is not None:
+                try:
+                    await mapping_cache.stop()
+                except Exception:  # noqa: BLE001
+                    pass
             if scheduler is not None:
                 try:
                     scheduler.shutdown(wait=False)
@@ -164,6 +194,13 @@ def create_app(
     app.state.store = store
     app.state.sheet_repo = sheet_repo
     app.state.mapping_repo = mapping_repo
+    # 映射整表读取的缓存（/mappings、/groups 页面与接口用）。
+    # 读永不阻塞：打开页面直接给内存里的那份，旧了就在后台回源。
+    # 写映射的路由写完 sheet 后必须 `await refresh_mappings(app)` 立刻回源，
+    # 否则会出现「改了不生效」；后台周期刷新兜住「直接改 Google Sheets」那条路。
+    # 环境变量 CHECKGPROBOT_MAPPING_CACHE_TTL=0 可整个禁用（退回每次都拉 1.3s）。
+    from src.web.mapping_cache import MappingCache
+    app.state.mapping_cache = MappingCache()
     app.state.bot_service = bot_service
     app.state.scheduler = scheduler
     app.state.admin_chat_id = admin_chat_id

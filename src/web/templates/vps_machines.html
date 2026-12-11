@@ -52,13 +52,20 @@
   <section class="vps-section">
     <h2>机器列表</h2>
     <p class="vps-muted">客户来源 = 项目编号第一个「-」之前的部分（MD-0853 → MD，没有「-」算「无前缀」）。同一台机器上同一来源的已绑定项目数：≤2 绿、3~5 黄、>5 红 —— 只是提示，不拦绑定。</p>
+    <div id="vps-summary" class="vps-summary" role="status" aria-live="polite" hidden>
+      <span class="vps-summary__item vps-summary__item--idle">空闲 <b data-summary-idle>0</b> 台</span>
+      <span class="vps-summary__sep">·</span>
+      <span class="vps-summary__item vps-summary__item--busy">占用 <b data-summary-busy>0</b> 台</span>
+      <span class="vps-summary__sep">·</span>
+      <span class="vps-summary__item">共 <b data-summary-total>0</b> 台</span>
+    </div>
     <div id="vps-message-list" role="status" aria-live="polite"></div>
     <div class="vps-table-wrap">
       <table class="vps-table">
         <thead>
           <tr>
-            <th>系统编号</th><th>来源</th><th>对方编号</th><th>访问链接</th>
-            <th>访问密码</th><th>有效期</th><th>关联项目</th><th>客户来源分布</th><th>占用情况</th><th data-note-col>备注</th><th>操作</th>
+            <th data-sort-col="machine_id" aria-sort="none"><button type="button" class="vps-sort-btn" data-sort="machine_id">系统编号<span class="vps-sort-ind" aria-hidden="true"></span></button></th><th data-sort-col="provider" aria-sort="none"><button type="button" class="vps-sort-btn" data-sort="provider">来源<span class="vps-sort-ind" aria-hidden="true"></span></button></th><th data-sort-col="external_no" aria-sort="none"><button type="button" class="vps-sort-btn" data-sort="external_no">对方编号<span class="vps-sort-ind" aria-hidden="true"></span></button></th><th>访问链接</th>
+            <th>访问密码</th><th data-sort-col="expires_at" aria-sort="none"><button type="button" class="vps-sort-btn" data-sort="expires_at">有效期<span class="vps-sort-ind" aria-hidden="true"></span></button></th><th data-sort-col="projects" aria-sort="none"><button type="button" class="vps-sort-btn" data-sort="projects">关联项目<span class="vps-sort-ind" aria-hidden="true"></span></button></th><th data-sort-col="source_dist" aria-sort="none"><button type="button" class="vps-sort-btn" data-sort="source_dist">客户来源分布<span class="vps-sort-ind" aria-hidden="true"></span></button></th><th data-sort-col="occupied" aria-sort="none"><button type="button" class="vps-sort-btn" data-sort="occupied">占用情况<span class="vps-sort-ind" aria-hidden="true"></span></button></th><th data-note-col>备注</th><th>操作</th>
           </tr>
         </thead>
         <tbody id="vps-tbody"><tr><td colspan="11">加载中…</td></tr></tbody>
@@ -70,6 +77,13 @@
   const msg = document.getElementById('vps-message');
   const listMsg = document.getElementById('vps-message-list');
   const tbody = document.getElementById('vps-tbody');
+
+  // 「打开 VPS」共用的复制模块（ES module，动态 import；内联脚本不是 module）。
+  // 加载失败也要让用户知道——退化成「点密码格手动显示后复制」，不能静默。
+  let clipMod = null;
+  import('/static/js/clipboard.js').then((m) => { clipMod = m; }).catch((err) => {
+    console.error('clipboard module load failed', err);
+  });
 
   function esc(text) {
     const div = document.createElement('div');
@@ -100,14 +114,52 @@
   }
 
   // ---------- 客户来源分布（只提示，不拦绑定） ----------
-  // 规则与阈值都在后端 src/web/customer_source.py，这里只负责把结果画成徽章。
-  async function previewSources(ids) {
-    const response = await fetch('/api/vps/sources/preview', {
-      method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ project_ids: ids || [] }),
-    });
-    if (!response.ok) return null;
-    return response.json();
+  // 规则与阈值必须与后端 src/web/customer_source.py 一一对应：
+  //   source_of    = 编号第一个 '-' 之前的部分，去空格后大写；没有 '-' 或前缀为空算「无前缀」
+  //   level_of     = 同一来源 ≥6 红、≥3 黄、其余绿
+  //   distribution = 去重后计数，按 (数量降序, 来源升序) 排，第一项 top=true
+  // 改动阈值或口径时两边要一起改（后端仍用于列表页 SSR 与 /api/vps/sources/preview 接口）。
+  // 之前这里每增删一个标签就 POST 一次 /api/vps/sources/preview（线上实测 160 次，
+  // 是 /api/vps/machines 28 次的 5.7 倍），规则只有几行，直接本地算，省掉每次一个往返。
+  const SRC_NO_PREFIX = '无前缀';
+  const SRC_WARN_AT = 3;
+  const SRC_DANGER_AT = 6;
+  const SRC_LEVEL_TEXT = { ok: '', warn: '注意', danger: '偏多' };
+
+  function sourceOf(projectId) {
+    const text = (projectId || '').trim();
+    if (text.indexOf('-') < 0) return SRC_NO_PREFIX;
+    const prefix = text.split('-', 1)[0].trim();
+    return prefix ? prefix.toUpperCase() : SRC_NO_PREFIX;
+  }
+
+  function sourceLevelOf(count) {
+    if (count >= SRC_DANGER_AT) return 'danger';
+    if (count >= SRC_WARN_AT) return 'warn';
+    return 'ok';
+  }
+
+  function distributionOf(projectIds) {
+    const ids = [];
+    for (const raw of (projectIds || [])) {
+      const pid = (raw || '').trim();
+      if (pid && ids.indexOf(pid) < 0) ids.push(pid);
+    }
+    const counts = new Map();
+    for (const pid of ids) {
+      const s = sourceOf(pid);
+      counts.set(s, (counts.get(s) || 0) + 1);
+    }
+    const items = [];
+    for (const [source, count] of counts.entries()) {
+      const level = sourceLevelOf(count);
+      items.push({ source, count, level, level_text: SRC_LEVEL_TEXT[level], top: false });
+    }
+    // 与 Python 的 (-count, source) 排序一致：数量降序，再按来源字符串升序。
+    items.sort((a, b) => (b.count - a.count)
+      || (a.source < b.source ? -1 : (a.source > b.source ? 1 : 0)));
+    if (items.length) items[0].top = true;
+    return items;
   }
 
   function renderSourceChips(dist) {
@@ -153,17 +205,15 @@
         : '<span class="vps-muted">未选择项目</span>';
     }
 
-    // 每次增删标签都重算一次来源分布（后端算，前端只画）。
-    async function refreshSources() {
+    // 每次增删标签都重算一次来源分布（本地算，规则见上方 sourceOf/distributionOf）。
+    function refreshSources() {
+      renderChips();
+      sourceMap = {};
+      for (const id of (selected || [])) sourceMap[id] = sourceOf(id);
       renderChips();
       if (!liveBox) return;
-      let data = null;
-      try { data = await previewSources(selected); } catch (err) { data = null; }
-      if (!data) { liveBox.textContent = ''; return; }
-      sourceMap = data.sources || {};
       liveBox.innerHTML = '<span class="vps-src-hint__label">按当前选择的来源分布（仅提示）：</span>'
-        + renderSourceChips(data.distribution);
-      renderChips();
+        + renderSourceChips(distributionOf(selected || []));
     }
 
     function renderList(items) {
@@ -237,6 +287,91 @@
   createPicker.setSelected([]);
   const rowPickers = {};
 
+  // ---------- 空闲情况汇总 + 表头点击排序 ----------
+  // 只影响显示：汇总数字取自渲染列表用的同一份数据；排序只挪动已有的行，
+  // 不改数据、不改后端接口；没点过表头时保持接口给的默认顺序（按系统编号）。
+  const summaryBox = document.getElementById('vps-summary');
+  const summaryIdle = summaryBox.querySelector('[data-summary-idle]');
+  const summaryBusy = summaryBox.querySelector('[data-summary-busy]');
+  const summaryTotal = summaryBox.querySelector('[data-summary-total]');
+  const SORT_KEYS = {
+    machine_id: (m) => m.machine_id || '',
+    provider: (m) => m.provider_label || '',
+    external_no: (m) => m.external_no || '',
+    expires_at: (m) => { const t = Date.parse(m.expires_at || ''); return Number.isNaN(t) ? '' : t; },
+    projects: (m) => (m.projects || []).join(' '),
+    source_dist: (m) => (m.source_dist || []).map((d) => `${d.source}×${d.count}`).join(' '),
+    occupied: (m) => (m.occupied ? '1' : '0'),
+  };
+  let machinesById = {};
+  let defaultOrder = [];                             // 接口给的原始顺序（按系统编号）
+  let sortState = { key: null, dir: null };   // dir: 'asc' | 'desc' | null（null = 默认顺序）
+
+  // 占用 = 该机器当前有项目在审核（与列表「占用情况」列同一个字段）；未绑定的机器算空闲。
+  function setSummary(machines) {
+    const total = machines.length;
+    const busy = machines.filter((m) => m.occupied).length;
+    summaryIdle.textContent = String(total - busy);
+    summaryBusy.textContent = String(busy);
+    summaryTotal.textContent = String(total);
+    summaryBox.hidden = false;
+  }
+
+  function hideSummary() { summaryBox.hidden = true; }
+
+  function isEmptyValue(value) { return value === '' || value === null || value === undefined; }
+
+  function compareValues(a, b) {
+    if (typeof a === 'number' && typeof b === 'number') return a - b;
+    return String(a).localeCompare(String(b), 'zh-Hans-CN', { numeric: true, sensitivity: 'base' });
+  }
+
+  function applySort() {
+    const rows = Array.from(tbody.querySelectorAll('tr[data-machine-row]'));
+    const rank = new Map(defaultOrder.map((id, index) => [id, index]));
+    const rankOf = (row) => {
+      const value = rank.get(row.dataset.machineRow);
+      return value === undefined ? Number.MAX_SAFE_INTEGER : value;
+    };
+    const sign = sortState.dir === 'desc' ? -1 : 1;
+    rows.sort((ra, rb) => {
+      // 没点表头 / 点回默认：按接口给的原始顺序（按系统编号）复位。
+      if (!sortState.key || !sortState.dir) return rankOf(ra) - rankOf(rb);
+      const ma = machinesById[ra.dataset.machineRow];
+      const mb = machinesById[rb.dataset.machineRow];
+      const va = ma ? SORT_KEYS[sortState.key](ma) : '';
+      const vb = mb ? SORT_KEYS[sortState.key](mb) : '';
+      const ea = isEmptyValue(va);
+      const eb = isEmptyValue(vb);
+      if (ea && eb) return rankOf(ra) - rankOf(rb);
+      if (ea) return 1;                                // 空值（未绑定 / 没记有效期…）永远排最后
+      if (eb) return -1;
+      const cmp = compareValues(va, vb) * sign;
+      return cmp !== 0 ? cmp : rankOf(ra) - rankOf(rb);  // 值相同的行保持原始顺序
+    });
+    // 挪动现有的行：已展开的编辑面板、已显示的密码都不会丢。
+    for (const row of rows) tbody.appendChild(row);
+  }
+
+  function updateSortHeaders() {
+    for (const th of document.querySelectorAll('.vps-table thead th[data-sort-col]')) {
+      const active = Boolean(sortState.dir) && th.dataset.sortCol === sortState.key;
+      th.setAttribute('aria-sort', active ? (sortState.dir === 'asc' ? 'ascending' : 'descending') : 'none');
+      th.classList.toggle('vps-th--sorted', active);
+    }
+  }
+
+  document.querySelector('.vps-table thead').addEventListener('click', (event) => {
+    const th = event.target.closest('th[data-sort-col]');
+    if (!th) return;
+    const key = th.dataset.sortCol;
+    if (sortState.key !== key) sortState = { key, dir: 'asc' };        // 第一次点：升序
+    else if (sortState.dir === 'asc') sortState = { key, dir: 'desc' }; // 再点一次：降序
+    else sortState = { key: null, dir: null };                        // 第三次：回到默认顺序
+    updateSortHeaders();
+    applySort();
+  });
+
   async function loadMachines() {
     const response = await fetch('/api/vps/machines');
     const data = await response.json();
@@ -246,10 +381,14 @@
     const colspan = hasNote ? 11 : 10;
     if (!response.ok) {
       tbody.innerHTML = `<tr><td colspan="${colspan}">${esc(data.detail || '加载失败')}</td></tr>`;
+      hideSummary();
       return;
     }
     if (!data.machines.length) {
       tbody.innerHTML = `<tr><td colspan="${colspan}">还没有机器，先在上面加一台。</td></tr>`;
+      machinesById = {};
+      defaultOrder = [];
+      setSummary([]);
       return;
     }
     tbody.innerHTML = data.machines.map((m) => {
@@ -270,7 +409,10 @@
         <td class="vps-nowrap">${esc(m.provider_label)}</td>
         <td class="vps-nowrap">${esc(m.external_no) || '<span class="vps-muted">—</span>'}</td>
         <td class="vps-url"><a href="${esc(m.share_url)}" target="_blank" rel="noreferrer noopener"
-               title="${esc(m.share_url)}（点击在新标签页打开）">${esc(m.share_url)}</a></td>
+               title="${esc(m.share_url)}（点击在新标签页打开）">${esc(m.share_url)}</a>
+          <button type="button" class="vps-open-btn vps-open-btn--row" data-vps-open="${esc(m.machine_id)}"
+                  data-vps-url="${esc(m.share_url)}" data-vps-has-pw="${m.has_password ? '1' : '0'}"
+                  ${m.share_url ? '' : 'disabled title="这台机器没有访问链接"'}>打开 VPS</button></td>
         <td class="vps-nowrap">${password}</td>
         <td class="vps-expiry">
           <span class="vps-expiry__badge vps-expiry__badge--${esc(m.expiry.state)}"
@@ -318,6 +460,11 @@
     }).join('');
 
     renderExpiryTimes(tbody);
+    machinesById = {};
+    defaultOrder = data.machines.map((m) => m.machine_id);
+    for (const m of data.machines) machinesById[m.machine_id] = m;
+    setSummary(data.machines);
+    applySort();
     for (const m of data.machines) {
       const root = document.querySelector(`[data-picker="${m.machine_id}"]`);
       if (!root) continue;
@@ -509,6 +656,31 @@
       save.disabled = true;
       await submitProjects(id, picker ? picker.selected : [], false);
       save.disabled = false;
+      return;
+    }
+    const openBtn = event.target.closest('[data-vps-open]');
+    if (openBtn) {
+      if (openBtn.disabled) return;
+      const machineId = openBtn.dataset.vpsOpen;
+      const url = openBtn.dataset.vpsUrl;
+      if (!clipMod) {
+        if (url) window.open(url, '_blank', 'noopener,noreferrer');
+        listMsg.textContent = `已打开 ${machineId}，但自动复制密码的脚本没加载成功：请点密码格手动显示后复制。`;
+        return;
+      }
+      // 顺序要紧：先在点击事件里同步登记剪贴板写入（还在用户手势内），
+      // 再打开链接。顺序反了的话新标签页抢走焦点，写入会被浏览器拒绝。
+      // 复制写审计（action=vps_password_copied:list）；密码明文只进剪贴板，不进 DOM。
+      clipMod.openAndCopyPassword({
+        machineId,
+        hasPassword: openBtn.dataset.vpsHasPw === '1',
+        source: 'list',
+        notify: (text, type) => {
+          listMsg.textContent = text;
+          clipMod.showToast(text, type);
+        },
+      });
+      if (url) window.open(url, '_blank', 'noopener,noreferrer');
       return;
     }
     const reveal = event.target.closest('[data-reveal]');

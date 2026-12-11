@@ -20,7 +20,14 @@ from urllib.parse import parse_qs
 from fastapi import APIRouter, HTTPException, Request
 
 from src.models.review import ReviewAudit
-from src.review.vps_report import KIND_CANARY, KIND_REPORT, TokenError, verify_token
+from src.review.vps_report import (
+    KIND_CANARY,
+    KIND_IME_CHECK,
+    KIND_IME_REMOVE,
+    KIND_REPORT,
+    TokenError,
+    verify_token,
+)
 
 router = APIRouter(prefix="/api/review")
 log = logging.getLogger(__name__)
@@ -141,4 +148,65 @@ async def post_vps_report(task_id: str, request: Request):
 
     _registry(request).deliver(task_id, KIND_REPORT, payload)
     _audit(request, task_id, "vps_report_received")
+    return {"ok": True}
+
+
+def _audit_ime(request: Request, task_id: str, action: str, langs: str, error: str) -> None:
+    """输入法回执写审计（只追加）：记下**当时看到的语言列表**，方便以后排查这台机器动没动过。"""
+    store = getattr(request.app.state, "store", None)
+    if store is None:
+        return
+    from datetime import datetime, timezone
+    from uuid import uuid4
+
+    store.append_review_audit(
+        ReviewAudit(
+            str(uuid4()),
+            task_id,
+            "vps-callback",
+            action,
+            datetime.now(timezone.utc),
+            after=langs[:200] or None,
+            error=error[:200] or None,
+        )
+    )
+
+
+async def _ime_receipt(request: Request, task_id: str, kind: str, action: str) -> dict[str, str]:
+    """鉴权 + 读表单 + 写审计 + 投递回执。两种 kind 共用。"""
+    try:
+        _authorize(request, task_id, kind)
+    except HTTPException:
+        _note_arrival(request, task_id, kind, accepted=False)
+        log.info("review-vps: 收到 %s 回调但被拒（task=%s）", kind, task_id)
+        raise
+    _note_arrival(request, task_id, kind, accepted=True)
+    log.info("review-vps: 收到 %s 回执（task=%s）", kind, task_id)
+    fields = await _read_fields(request)
+    error = (fields.get("error") or "").strip()
+    langs = (fields.get("langs") or "").strip()
+    if error:
+        payload: dict[str, str] = {"error": error[:200]}
+    elif not langs:
+        raise HTTPException(400, "langs is required")
+    else:
+        payload = {"langs": langs[:200]}
+        if fields.get("removed"):
+            payload["removed"] = "1"
+    _registry(request).deliver(task_id, kind, payload)
+    _audit_ime(request, task_id, action, langs, error)
+    return payload
+
+
+@router.post("/vps-ime-check/{task_id}")
+async def post_vps_ime_check(task_id: str, request: Request):
+    """输入法前置检查的回执：VPS 上 ``Get-WinUserLanguageList`` 查到的语言列表。"""
+    await _ime_receipt(request, task_id, KIND_IME_CHECK, "vps_ime_check_received")
+    return {"ok": True}
+
+
+@router.post("/vps-ime-remove/{task_id}")
+async def post_vps_ime_remove(task_id: str, request: Request):
+    """移除中文输入法之后的回执：改完再查一遍的语言列表。"""
+    await _ime_receipt(request, task_id, KIND_IME_REMOVE, "vps_ime_remove_received")
     return {"ok": True}

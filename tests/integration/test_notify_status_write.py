@@ -122,13 +122,18 @@ def test_success_writes_client_review_status_once(tmp_path):
     assert body["ok"] is True
     assert body["sent"] == 2
     assert body["status_updated"] is True
-    # 两个群各收到 1 条通知 + 1 条「状态已更新为：对方验收中」播报（服务器版 status_writer
-    # 写成功后会播报一次，见 src/web/status_broadcast.py）；状态本身只写一次。
+    # 两个群都发了消息，但状态只写一次。
+    # 状态写成功后还会各播报一条状态变更（用户 2026-12-08 要求）：
+    # 2 条通知 + 2 条状态变更播报 = 4 条。
     sent = app.state.bot_service.sent
-    notify_msgs = [t for _, t in sent if t.startswith("📦")]
-    status_msgs = [t for _, t in sent if t.startswith("📢")]
-    assert len(notify_msgs) == 2 and len(status_msgs) == 2
     assert len(sent) == 4
+    notify_msgs = [t for _, t in sent if "APK 下载地址" in t]
+    status_msgs = [t for _, t in sent if "状态已更新为" in t]
+    assert len(notify_msgs) == 2
+    assert len(status_msgs) == 2
+    assert all("对方验收中" in t for t in status_msgs)
+    # 状态变更播报两个群都发（多群全部发送）
+    assert sorted(c for c, t in sent if "状态已更新为" in t) == ["-1001", "-1002"]
     assert app.state.sheet_repo.calls == [("ss-master", "工作表1", 2, 3, "对方验收中")]
     project = app.state.cache.get("PRJ-1")
     assert project.status is StatusCode.CLIENT_REVIEW

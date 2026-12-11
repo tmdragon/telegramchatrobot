@@ -26,6 +26,7 @@ from datetime import datetime, timezone
 from typing import Optional
 
 from src.bot.templates import escape_code_entity, escape_markdown_v2
+from src.web import broadcast_dedup
 
 log = logging.getLogger(__name__)
 
@@ -159,6 +160,12 @@ async def broadcast_status_change(
         "status broadcast: project=%s status=%s actor=%s sent=%s failed=%s chats=%s",
         project_id, new_status, actor or "-", sent, failed, chat_ids,
     )
+    if sent > 0:
+        # 登记「本进程已成功播报过这条变化」：refresher 的 first_refresh 去重用
+        # （status_writer 这条路径只写 status_history、不写 project_state，
+        #   重启后第一次刷新会把同一条变化再播一遍）。
+        broadcast_dedup.record_sent(project_id, new_status)
+
     if failed:
         await _alert_admin(app, project_id=project_id, failed=failed, actor=actor)
     return {"sent": sent, "failed": failed, "chat_ids": chat_ids}

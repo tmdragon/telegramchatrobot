@@ -56,7 +56,9 @@
       <div class="vps-bind__machine" data-machine="{{ machine.machine_id }}">
         <span class="vps-bind__ident">{{ machine.machine_id }} · {{ machine.provider_label }}{% if machine.external_no %} · {{ machine.external_no }}{% endif %}</span>
         {% if machine.share_url %}
-        <a class="vps-open-btn" href="{{ machine.share_url }}" target="_blank" rel="noreferrer noopener">打开 VPS</a>
+        <a class="vps-open-btn" href="{{ machine.share_url }}" target="_blank" rel="noreferrer noopener"
+           data-vps-open="{{ machine.machine_id }}"
+           data-vps-has-pw="{{ '1' if machine.has_password else '0' }}">打开 VPS</a>
         {% endif %}
         {% if machine.has_password %}
         <span class="vps-pw" data-pw="{{ machine.machine_id }}">
@@ -425,6 +427,37 @@
         }
       });
     }
+  })();
+
+  // 打开机器链接的按钮：链接由 <a target="_blank"> 原生打开（不 preventDefault，JS 挂了也能开），
+  // 这里额外把访问密码复制到剪贴板，省掉「点显示 → 点复制」两步。
+  // 复制等于把密码给了人 → 同样写审计（action=vps_password_copied:detail）；
+  // 密码明文只在剪贴板里，不进 DOM。失败必须提示，不能静默。
+  (function () {
+    const buttons = document.querySelectorAll('[data-vps-open]');
+    if (!buttons.length) return;
+    const select = document.getElementById('vps-bind-select');
+    const projectId = select ? select.dataset.projectId : '';
+    import('/static/js/clipboard.js').then((clip) => {
+      for (const btn of buttons) {
+        btn.addEventListener('click', () => {
+          clip.openAndCopyPassword({
+            machineId: btn.dataset.vpsOpen,
+            hasPassword: btn.dataset.vpsHasPw === '1',
+            source: 'detail',
+            projectId: projectId || '',
+          });
+        });
+      }
+    }).catch((err) => {
+      // 模块加载失败：链接照常打开，只是没有自动复制——必须让用户知道。
+      console.error('clipboard module load failed', err);
+      for (const btn of buttons) {
+        btn.addEventListener('click', () => {
+          window.alert('已打开链接，但自动复制密码的脚本没加载成功：请点「显示」后手动复制。');
+        });
+      }
+    });
   })();
 </script>
 {% endblock %}

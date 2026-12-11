@@ -33,6 +33,7 @@ from src.bot.templates import (
 from src.models.project import Mapping, Project
 from src.sheets.mapping_repo import MappingRepo
 from src.store.db import Store
+from src.web import broadcast_dedup
 from src.web.cache import ProjectCache
 
 log = logging.getLogger(__name__)
@@ -156,28 +157,47 @@ class BroadcastSvc:
             raise BroadcastError(f"映射表读取失败：{type(exc).__name__}") from exc
 
         enabled_mappings = {m.project_id: m for m in mappings if m.enabled}
-        proj_mapping = enabled_mappings.get(project.project_id)
+        # 该项目的所有 enabled 映射：多群全发、chat_id 去重。
+        proj_mappings = [
+            m for m in mappings if m.enabled and m.project_id == project.project_id
+        ]
+        proj_mapping = (
+            proj_mappings[0] if proj_mappings
+            else enabled_mappings.get(project.project_id)
+        )
 
         targets: list[tuple[str, Optional[Mapping]]] = []
-        if proj_mapping is not None:
-            targets.append((proj_mapping.chat_id, proj_mapping))
-        for ac in self.admin_broadcast_chats:
-            if not any(chat_id == ac for chat_id, _ in targets):
-                targets.append((ac, None))
+        for m in proj_mappings:
+            if not any(str(chat_id) == str(m.chat_id) for chat_id, _ in targets):
+                targets.append((m.chat_id, m))
+        # 2026-12-10：状态变更播报**只发项目关联的客户群**，不再抄送内部管理群
+        # （admin_broadcast_chats）。管理群的**告警**一条没动：发送失败 / 播报抛错 /
+        # 没有目标群放弃，仍然走 notify_admin 与 _alert_admin。
+        # 全员播报（broadcast_all）与滞留提醒（broadcast_internal_only）照旧发内部群。
 
         if not targets:
             log.warning(
-                "broadcast: %s 没有可播报的目标群（映射缺失或未启用，也没有内部群）",
+                "broadcast: %s 没有可播报的目标群（映射缺失或未启用）",
                 project.project_id,
             )
             return {"sent": 0, "skipped": 0, "failed": 0, "no_targets": True}
 
+        # 播报**之前**记下这些群是否已经收到过「已上架」通报：
+        # 只有「第一次收到已上架通报」的群才算「状态变成已上架」。
+        prior_published = {
+            str(chat_id)
+            for chat_id, _ in targets
+            if self._already_published(project.project_id, chat_id)
+        }
+
         sent = 0
         failed = 0
+        sent_customer_chats: list[str] = []
         now = datetime.now(timezone.utc)
         exceeded = self._exceeded_threshold(project)
 
         for chat_id, target_mapping in targets:
+            is_customer = target_mapping is not None
             if target_mapping is None:
                 target_mapping = proj_mapping or Mapping(
                     project_id=project.project_id,
@@ -188,6 +208,8 @@ class BroadcastSvc:
             sent_at = datetime.now(timezone.utc)
             if ok:
                 sent += 1
+                if is_customer:
+                    sent_customer_chats.append(str(chat_id))
                 self.store.log_broadcast(
                     project_id=project.project_id,
                     chat_id=chat_id,
@@ -218,6 +240,11 @@ class BroadcastSvc:
                     proj_mapping.last_error = f"❌ 无法发送: {self._last_send_error}"
                     await asyncio.to_thread(self.store.save_mapping_snapshot, proj_mapping)
 
+        if sent > 0:
+            # 登记「本进程已成功播报过这条变化」：refresher 的 first_refresh 用它
+            # 跳过已经播过的变化（重启后第一次刷新把新建项目再播一遍的那类双播）。
+            broadcast_dedup.record_sent(project.project_id, project.status)
+
         if failed > 0:
             from src.bot.notifications import notify_admin
             from src.bot.templates import escape_markdown_v2
@@ -236,7 +263,47 @@ class BroadcastSvc:
             project.project_id,
             project.status.value if project.status else "UNKNOWN", sent, failed,
         )
-        return {"sent": sent, "skipped": 0, "failed": failed}
+        # 已上架通报**发出之后**才发投放信息（顺序硬要求）。
+        await self._maybe_send_publish_info(
+            project, sent_customer_chats, prior_published, trigger,
+        )
+        return {
+            "sent": sent, "skipped": 0, "failed": failed,
+            "sent_chats": sent_customer_chats,
+        }
+
+    def _already_published(self, project_id: str, chat_id: str | int) -> bool:
+        """该群此前是否已经成功收到过该项目的「已上架」通报。"""
+        try:
+            last = self.store.latest_successful_broadcast(project_id, str(chat_id))
+        except Exception:  # noqa: BLE001
+            return False
+        return bool(last) and last[0] == "PUBLISHED"
+
+    async def _maybe_send_publish_info(
+        self,
+        project: Project,
+        sent_customer_chats: list[str],
+        prior_published: set[str],
+        trigger: BroadcastTrigger,
+    ) -> None:
+        """已上架通报发出之后 → 自动把投放信息发到同一个客户群。
+
+        publish_info_svc 由 main.py 挂上来（没挂 = 功能未启用）。任何异常都吞掉：
+        自动发投放信息是附加动作，不能连累播报主流程。
+        """
+        svc = getattr(self, "publish_info_svc", None)
+        if svc is None or not sent_customer_chats:
+            return
+        if trigger != BroadcastTrigger.STATUS_CHANGE:
+            return
+        first_time = [c for c in sent_customer_chats if c not in prior_published]
+        if not first_time:
+            return
+        try:
+            await svc.after_published_broadcast(project, sent_chats=first_time)
+        except Exception:  # noqa: BLE001
+            log.exception("broadcast: 自动发送投放信息失败 project=%s", project.project_id)
 
     async def broadcast_pending_changes(self, refresher: Any) -> dict:
         """把 refresher 待播队列里的状态变化发出去。

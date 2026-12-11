@@ -3,8 +3,8 @@
 口径（用户 2026-12-09 拍板）：
 
 - **成功**（webhook 或轮询确认 ``succeeded``）→ 状态从「等待AAB包」改成「等待提审」，
-  播报由 ``status_writer.set_project_status`` 负责（写成功即往该项目的客户群播报一次，
-  见 ``src/web/status_broadcast.py``）。**这里不再入 refresher 待播队列**，否则客户群会收两条。
+  并按现有播报规则播报到关联客户群（``note_status_change`` + ``broadcast_pending_changes``：
+  成功才出队、失败告警并保留队列）。
 - **失败 / 取消 / 对方长时间无结果** → 状态留在「等待AAB包」，**告警管理员群 + 写结构化日志**，
   不自动重试、不改任务数据、**不向客户群发消息**。
 - 构建结果两条路：对方 webhook（``/api/review/build-callback/{key}?token=``）优先；
