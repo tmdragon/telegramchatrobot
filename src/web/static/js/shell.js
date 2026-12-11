@@ -14,9 +14,13 @@
 //
 // 页面与外壳同源，所以直接读 iframe 的 location / title、往它的 document 派事件，
 // 不需要 postMessage。
+//
+// 页内跳转默认留在本页签里；唯一的例外是**项目总览**里点项目详情 —— 详情另开新页签，
+// 总览页签保持原样（见 shell-links.js）。
 
 import { loadState, normUrl, saveState } from "./shell-state.js";
 import { menuLabelFor, menuLinks, renderMenu, renderTabbar } from "./shell-tabbar.js";
+import { wireProjectLinks } from "./shell-links.js";
 import { mountShellStatus } from "./shell-status.js";
 
 const framesEl = document.getElementById("shell-frames");
@@ -75,6 +79,13 @@ function _onFrameLoad(tab) {
     });
     const st = tab.frame.contentWindow.__cgrErrorState;
     tab.errors = typeof st === "function" ? st() : null;
+    // 总览里点项目详情 → 详情另开新页签，总览页签保持原样（见 shell-links.js）。
+    wireProjectLinks(doc, {
+      isOverview: () => {
+        try { return tab.frame.contentWindow.location.pathname === "/"; } catch (_) { return false; }
+      },
+      openTab: (url) => _open(url),
+    });
   } catch (_) { /* 忽略 */ }
   if (tab.pendingScrollY) {
     try { tab.frame.contentWindow.scrollTo(0, tab.pendingScrollY); } catch (_) { /* 忽略 */ }

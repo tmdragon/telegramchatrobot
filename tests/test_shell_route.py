@@ -1,8 +1,10 @@
 """内部页签外壳（/shell）路由与静态资源的冒烟测试。"""
+import shutil
 import subprocess
 from pathlib import Path
 from unittest.mock import MagicMock
 
+import pytest
 from fastapi.testclient import TestClient
 
 from src.web.app import create_app
@@ -37,13 +39,24 @@ def test_pages_still_open_standalone():
     assert "is-framed" in r.text
 
 
+@pytest.mark.skipif(shutil.which("node") is None, reason="机器上没有 node，跳过 JS 语法检查")
 def test_shell_js_parses():
-    for name in ("shell.js", "shell-state.js", "shell-tabbar.js", "shell-status.js", "tab-client.js"):
+    for name in ("shell.js", "shell-state.js", "shell-tabbar.js", "shell-links.js",
+                 "shell-status.js", "tab-client.js"):
         result = subprocess.run(
             ["node", "--check", str(STATIC_JS / name)],
             capture_output=True, text=True, encoding="utf-8", timeout=20,
         )
         assert result.returncode == 0, f"{name}: {result.stderr}"
+
+
+def test_overview_project_link_opens_new_tab():
+    """总览点进项目详情：详情另开页签、总览页签不动（外壳接管这个链接）。"""
+    js = (STATIC_JS / "shell-links.js").read_text(encoding="utf-8")
+    assert "/project/" in js or "PROJECT_PATH" in js
+    assert "isOverview" in js
+    shell = (STATIC_JS / "shell.js").read_text(encoding="utf-8")
+    assert "wireProjectLinks" in shell
 
 
 def test_page_modules_stop_polling_in_background_tabs():
