@@ -7,7 +7,10 @@
   <h1 class="page__title">
     <span>📦 项目管理</span>
     <span style="font-size: 13px; color: var(--c-text-muted); font-weight: normal;">
-      共 <strong data-project-count>{{ summaries | length }}</strong> 个项目
+      共 <strong data-project-count>{{ active_count }}</strong> 个项目
+      {% if deleted_count %}
+        <span data-deleted-count>（已删除 {{ deleted_count }} 个）</span>
+      {% endif %}
     </span>
     <button type="button" id="btn-new-project"
             class="page__title-btn"
@@ -125,6 +128,32 @@
     </div>
   </div>
 
+  {# 删除项目 modal（默认隐藏，由 project-delete.js 控制） #}
+  <div id="delete-project-modal" class="modal" hidden aria-hidden="true">
+    <div class="modal__backdrop" data-modal-close></div>
+    <div class="modal__panel" role="dialog" aria-labelledby="delete-project-title">
+      <h2 id="delete-project-title" class="modal__title">删除项目</h2>
+      <p class="delete-project__note">
+        删除只是打「已删除」标记：Google 表格里的行不动，映射、提审任务、播报记录都保留；
+        已绑的机器会自动解绑。列表默认不再显示它，勾选「显示已删除」可以恢复。
+        删除与恢复都不会发任何 Telegram 消息。
+      </p>
+      <div id="delete-project-warnings" class="delete-project__warnings" hidden></div>
+      <div class="form-row">
+        <label class="form-row__label" for="delete-project-confirm">
+          请输入完整项目编号确认：<strong id="delete-project-id"></strong>
+        </label>
+        <input id="delete-project-confirm" type="text" autocomplete="off"
+               placeholder="把上面的编号原样敲一遍">
+      </div>
+      <div id="delete-project-error" class="form-error" hidden></div>
+      <div class="modal__actions">
+        <button type="button" data-modal-close class="btn btn--ghost">取消</button>
+        <button type="button" id="delete-project-submit" class="btn btn--danger" disabled>确认删除</button>
+      </div>
+    </div>
+  </div>
+
   {% if summaries %}
     <section class="overview-card">
       <header class="overview-card__header">
@@ -136,6 +165,11 @@
                id="filter-id"
                class="overview-filter overview-filter--search"
                placeholder="🔍 搜索项目编号…"
+               autocomplete="off">
+        <input type="search"
+               id="filter-package"
+               class="overview-filter overview-filter--search"
+               placeholder="🔍 搜索包名…"
                autocomplete="off">
         <button type="button" id="filter-status-all" class="overview-filter overview-filter--toggle">全选</button>
         <div class="overview-status-filter" id="filter-status">
@@ -230,6 +264,10 @@
           </label>
         </div>
         <span class="overview-filters__count" id="filter-count"></span>
+        <label class="overview-filter overview-filter--check">
+          <input type="checkbox" id="filter-show-deleted">
+          <span>显示已删除</span>
+        </label>
       </div>
       <table class="overview-table" id="overview-table">
         <thead>
@@ -247,8 +285,10 @@
         <tbody>
           {% for s in summaries %}
             {% set m = project_machines.get(s.project_id) %}
-            <tr class="overview-row"
+            <tr class="overview-row{% if s.deleted %} overview-row--deleted{% endif %}"
+                {% if s.deleted %}style="display:none"{% endif %}
                 data-project-id="{{ s.project_id }}"
+                data-deleted="{{ '1' if s.deleted else '0' }}"
                 data-status="{{ s.status.value if s.status else 'NONE' }}"
                 data-package="{{ s.package_name or '' }}"
                 data-name="{{ s.project_name or '' }}"
@@ -272,6 +312,15 @@
                   <span class="overview-row__name">{{ s.project_name }}</span>
                 {% else %}
                   <span class="overview-row__name--placeholder">（未命名）</span>
+                {% endif %}
+                {# 包名：与项目名同一格，第二行小字灰色；不新增列，表格不变宽。 #}
+                {% if s.package_name %}
+                  <span class="overview-row__package" title="{{ s.package_name }}">{{ s.package_name }}</span>
+                {% else %}
+                  <span class="overview-row__package overview-row__package--empty">未登记</span>
+                {% endif %}
+                {% if s.deleted %}
+                  <span class="overview-row__deleted-badge">已删除</span>
                 {% endif %}
               </td>
               <td>
@@ -313,13 +362,20 @@
                 {% endif %}
               </td>
               <td style="text-align: right;">
-                <a href="/project/{{ s.project_id }}" class="overview-row__view">查看 →</a>
-                {% if s.store_url and s.status and s.status.value == 'SECOND_REVIEW' %}
-                <button type="button"
-                        class="store-monitor-btn"
-                        data-action="monitor-now"
-                        data-project-id="{{ s.project_id }}"
-                        title="立即监测商店上架">↻</button>
+                {% if s.deleted %}
+                  <button type="button" class="overview-row__restore"
+                          data-project-restore="{{ s.project_id }}">恢复</button>
+                {% else %}
+                  <a href="/project/{{ s.project_id }}" class="overview-row__view">查看 →</a>
+                  {% if s.store_url and s.status and s.status.value == 'SECOND_REVIEW' %}
+                  <button type="button"
+                          class="store-monitor-btn"
+                          data-action="monitor-now"
+                          data-project-id="{{ s.project_id }}"
+                          title="立即监测商店上架">↻</button>
+                  {% endif %}
+                  <button type="button" class="overview-row__delete"
+                          data-project-delete="{{ s.project_id }}">删除</button>
                 {% endif %}
               </td>
             </tr>

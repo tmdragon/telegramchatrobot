@@ -20,6 +20,8 @@ const PAGE_MODULES = {
     m.start();
     const np = await import("./new-project.js");
     np.init();
+    const pd = await import("./project-delete.js");
+    pd.init();
   }),
   detail: () => import("./inline-edit.js").then(async (m) => {
     m.init();

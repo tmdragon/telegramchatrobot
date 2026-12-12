@@ -108,7 +108,8 @@ async def overview(request: Request):
 
     summaries: list[Any] = []
     if cache is not None and not cache.empty():
-        summaries = cache.list_summaries()
+        # 已删除的行也渲染出来（默认由前端隐藏），勾选「显示已删除」就能看到并恢复。
+        summaries = cache.list_summaries(include_deleted=True)
     else:
         # 冷启动：从 Store hydrate
         if cache is None:
@@ -118,7 +119,12 @@ async def overview(request: Request):
         projects = _hydrate_from_store(store, cfg)
         if projects:
             cache.replace(projects)
-            summaries = cache.list_summaries()
+            # 软删除标记以库为准，冷启动也不能把已删除项目放回来。
+            try:
+                cache.set_deleted(store.list_deleted_project_ids())
+            except Exception:  # noqa: BLE001
+                pass
+            summaries = cache.list_summaries(include_deleted=True)
 
     last_refresh = cache.last_refresh_at() if cache else None
     from src.bot import templates as bot_templates
@@ -144,6 +150,8 @@ async def overview(request: Request):
             "page_name": "overview",
             "summaries": summaries,
             "project_machines": project_machines,
+            "active_count": sum(1 for s in summaries if not getattr(s, "deleted", False)),
+            "deleted_count": sum(1 for s in summaries if getattr(s, "deleted", False)),
             "last_refresh_at": last_refresh.isoformat() if last_refresh else None,
             "last_refresh_human": last_refresh_human,
             "errors": ["无法连接 Google Sheets，检查凭证"] if error_banner_visible else [],

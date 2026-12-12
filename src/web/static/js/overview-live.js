@@ -117,18 +117,23 @@ function _diffRow(tr, fresh) {
     if (cell) cell.innerHTML = _badgeHtml(fresh.status);
     changed = true;
   }
-  if ((tr.dataset.name || "") !== (fresh.project_name || "")) {
+  // 项目名 / 包名 / 已删除标记任一变化都重画这一格（包名与项目名同格，重画要一起带上）。
+  const nameChanged = (tr.dataset.name || "") !== (fresh.project_name || "");
+  const packageChanged = (tr.dataset.package || "") !== (fresh.package_name || "");
+  const deletedChanged = (tr.dataset.deleted || "0") !== (fresh.deleted ? "1" : "0");
+  if (nameChanged || packageChanged || deletedChanged) {
     tr.dataset.name = fresh.project_name || "";
+    tr.dataset.package = fresh.package_name || "";
+    tr.dataset.deleted = fresh.deleted ? "1" : "0";
+    tr.classList.toggle("overview-row--deleted", Boolean(fresh.deleted));
     const cell = tr.children[1];
     if (cell) {
-      cell.innerHTML = fresh.project_name
-        ? `<span class="overview-row__name">${_escape(fresh.project_name)}</span>`
-        : `<span class="overview-row__name--placeholder">（未命名）</span>`;
+      cell.innerHTML = _nameCellHtml(
+        fresh.project_name || "", fresh.package_name || "", Boolean(fresh.deleted),
+      );
     }
-    changed = true;
-  }
-  if ((tr.dataset.package || "") !== (fresh.package_name || "")) {
-    tr.dataset.package = fresh.package_name || "";
+    const actionCell = tr.children[7];
+    if (actionCell && deletedChanged) actionCell.innerHTML = _actionCellHtml(fresh);
     changed = true;
   }
   if ((tr.dataset.payment || "") !== (fresh.payment_status || "")) {
@@ -170,6 +175,28 @@ function _escape(s) {
     ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 }
 
+/** 与 overview.html 服务端渲染一致的「项目名」单元格：项目名 + 第二行包名（没登记显示占位）。 */
+function _nameCellHtml(name, pkg, deleted) {
+  const nameHtml = name
+    ? `<span class="overview-row__name">${_escape(name)}</span>`
+    : `<span class="overview-row__name--placeholder">（未命名）</span>`;
+  const pkgHtml = pkg
+    ? `<span class="overview-row__package" title="${_escape(pkg)}">${_escape(pkg)}</span>`
+    : `<span class="overview-row__package overview-row__package--empty">未登记</span>`;
+  const badge = deleted ? `<span class="overview-row__deleted-badge">已删除</span>` : "";
+  return nameHtml + pkgHtml + badge;
+}
+
+/** 「操作」格：正常行 = 查看 + 删除；已删除行只有「恢复」。 */
+function _actionCellHtml(p) {
+  const pid = _escape(p.project_id);
+  if (p.deleted) {
+    return `<button type="button" class="overview-row__restore" data-project-restore="${pid}">恢复</button>`;
+  }
+  return `<a href="/project/${pid}" class="overview-row__view">查看 →</a>` +
+    `<button type="button" class="overview-row__delete" data-project-delete="${pid}">删除</button>`;
+}
+
 function _paymentBadgeHtml(code) {
   const hit = { PAID: ["paid", "已回款"], UNPAID: ["unpaid", "未回款"] }[code];
   if (hit) {
@@ -192,20 +219,19 @@ function _formatPublishedAt(iso) {
 
 function _createRow(p) {
   const tr = document.createElement("tr");
-  tr.className = "overview-row overview-row--new";
+  tr.className = "overview-row overview-row--new" + (p.deleted ? " overview-row--deleted" : "");
   tr.dataset.projectId = p.project_id;
   tr.dataset.status = p.status || "NONE";
   tr.dataset.name = p.project_name || "";
   tr.dataset.package = p.package_name || "";
   tr.dataset.payment = p.payment_status || "NONE";
+  tr.dataset.deleted = p.deleted ? "1" : "0";
   const dwellSec = p.dwell_seconds || 0;
   const published = _formatPublishedAt(p.published_at);
   // 列顺序必须与 overview.html 的表头一致（8 列），否则「机器」格会串列。
   tr.innerHTML = `
     <td><a href="/project/${_escape(p.project_id)}" class="overview-row__id">${_escape(p.project_id)}</a></td>
-    <td>${p.project_name
-      ? `<span class="overview-row__name">${_escape(p.project_name)}</span>`
-      : `<span class="overview-row__name--placeholder">（未命名）</span>`}</td>
+    <td>${_nameCellHtml(p.project_name || "", p.package_name || "", Boolean(p.deleted))}</td>
     <td>${_badgeHtml(p.status)}</td>
     <td>${_paymentBadgeHtml(p.payment_status)}</td>
     <td><span class="overview-row__dwell" data-dwell-seconds="${dwellSec}">${_formatDwell(dwellSec)}</span></td>
@@ -213,7 +239,7 @@ function _createRow(p) {
       ? `<span class="overview-row__published-at" title="${_escape(p.published_at)}">${published}</span>`
       : `<span class="overview-row__published-at overview-row__published-at--empty">—</span>`}</td>
     <td class="overview-row__machine-cell">${_machineCellHtml(p.machine || null, p.project_id)}</td>
-    <td style="text-align: right;"><a href="/project/${_escape(p.project_id)}" class="overview-row__view">查看 →</a></td>`;
+    <td style="text-align: right;">${_actionCellHtml(p)}</td>`;
   _applyMachine(tr, p.machine || null, p.project_id);
   return tr;
 }
@@ -253,9 +279,26 @@ function _applyDiff(freshList) {
     }
   }
 
-  // 更新项目计数
+  // 更新项目计数（已删除的不算在「共 N 个项目」里）
   const counter = document.querySelector("[data-project-count]");
-  if (counter) counter.textContent = String(freshList.length);
+  if (counter) {
+    counter.textContent = String(freshList.filter((p) => !p.deleted).length);
+    // 「（已删除 N 个）」必须跟着一起改：只改上面那个数的话，删除/恢复之后括号里
+    // 会一直停在这一页服务端渲染那一刻的旧值（恢复完还写着「已删除 1 个」）。
+    const deletedCount = freshList.filter((p) => p.deleted).length;
+    const host = counter.parentElement;
+    let deletedEl = host?.querySelector("[data-deleted-count]") || null;
+    if (deletedCount > 0) {
+      if (!deletedEl && host) {
+        deletedEl = document.createElement("span");
+        deletedEl.setAttribute("data-deleted-count", "");
+        host.appendChild(deletedEl);
+      }
+      if (deletedEl) deletedEl.textContent = `（已删除 ${deletedCount} 个）`;
+    } else if (deletedEl) {
+      deletedEl.remove();
+    }
+  }
 
   // 重新应用筛选（动态刷新后保留当前过滤条件）
   if (typeof window.__cgr_applyFilters === "function") {
@@ -265,7 +308,10 @@ function _applyDiff(freshList) {
 
 async function _tick() {
   try {
-    const r = await fetch("/api/projects", { headers: { "Accept": "application/json" } });
+    // 带 include_deleted=1：已删除的行也要跟服务端渲染保持一致（默认由筛选隐藏）。
+    const r = await fetch("/api/projects?include_deleted=1", {
+      headers: { "Accept": "application/json" },
+    });
     if (!r.ok) throw new Error(`HTTP ${r.status}`);
     const data = await r.json();
     const list = (data.projects || []).map((p) => ({
@@ -279,6 +325,7 @@ async function _tick() {
       store_url: p.store_url,
       dwell_seconds: p.dwell_seconds,
       published_at: p.published_at,
+      deleted: Boolean(p.deleted),
       // 机器：只有编号/链接/有没有密码，没有密码明文（要点按钮时才去取）。
       machine: p.machine || null,
     }));

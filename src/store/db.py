@@ -160,6 +160,15 @@ CREATE TABLE IF NOT EXISTS review_session (
   expires_at TEXT NOT NULL,
   revoked    INTEGER NOT NULL DEFAULT 0
 );
+
+-- 项目软删除标记：只打标记，不动 Google 表格里的行，也不清任何关联记录。
+-- 标记在这里而不是表格里，所以定时刷新 / 同步不会把它冲掉。
+CREATE TABLE IF NOT EXISTS project_deleted (
+  project_id  TEXT PRIMARY KEY,
+  deleted_at  TEXT NOT NULL,
+  deleted_by  TEXT,
+  source_page TEXT
+);
 """
 
 
@@ -503,6 +512,46 @@ class Store:
                 "UPDATE review_session SET revoked = 1 WHERE session_id = ?", (session_id,)
             )
             conn.commit()
+
+    # ---------- 项目软删除标记 ----------
+    # 只在这里打标记：Google 表格里的行不动，映射 / 提审任务 / 播报记录 / hash 缓存都保留。
+    # 标记存在库里而不是表格里，所以定时刷新与同步不会把它冲掉。
+
+    def mark_project_deleted(
+        self,
+        project_id: str,
+        deleted_at: datetime,
+        deleted_by: str = "",
+        source_page: str = "",
+    ) -> None:
+        with self._conn() as conn:
+            conn.execute(
+                """INSERT OR REPLACE INTO project_deleted
+                   (project_id, deleted_at, deleted_by, source_page) VALUES (?, ?, ?, ?)""",
+                (project_id, deleted_at.isoformat(), deleted_by or None, source_page or None),
+            )
+            conn.commit()
+
+    def unmark_project_deleted(self, project_id: str) -> bool:
+        """恢复：摘掉标记。返回之前是否真的处于已删除状态。"""
+        with self._conn() as conn:
+            cur = conn.execute(
+                "DELETE FROM project_deleted WHERE project_id = ?", (project_id,)
+            )
+            conn.commit()
+        return cur.rowcount > 0
+
+    def is_project_deleted(self, project_id: str) -> bool:
+        with self._conn() as conn:
+            row = conn.execute(
+                "SELECT 1 FROM project_deleted WHERE project_id = ?", (project_id,)
+            ).fetchone()
+        return row is not None
+
+    def list_deleted_project_ids(self) -> set[str]:
+        with self._conn() as conn:
+            rows = conn.execute("SELECT project_id FROM project_deleted").fetchall()
+        return {row["project_id"] for row in rows}
 
     def save_sheet_snapshot(
         self,

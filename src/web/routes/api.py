@@ -7,6 +7,7 @@ import re
 from datetime import datetime, timezone
 from typing import Optional
 from urllib.parse import unquote
+from uuid import uuid4
 
 from fastapi import APIRouter, File, Form, HTTPException, Query, Request, UploadFile
 from fastapi.responses import JSONResponse
@@ -87,7 +88,7 @@ def _unique_groups(mappings: list) -> list[dict]:
 
 
 @router.get("/projects")
-async def get_projects(request: Request):
+async def get_projects(request: Request, include_deleted: bool = False):
     app = request.app
     cache = app.state.cache
 
@@ -97,7 +98,8 @@ async def get_projects(request: Request):
             detail="cold start failure: cache empty and no SQLite snapshot",
         )
 
-    summaries = cache.list_summaries() if cache else []
+    # 默认不含已删除项目；总览勾选「显示已删除」时前端带 include_deleted=1。
+    summaries = cache.list_summaries(include_deleted=include_deleted) if cache else []
     last = cache.last_refresh_at() if cache else None
     # 「机器」列：整表批量取一次，不逐行查；只有编号/链接/有没有密码，**没有密码明文**。
     from src.web.vps_project_machines import project_machine_map
@@ -118,11 +120,159 @@ async def get_projects(request: Request):
                 "published_at": s.published_at.isoformat() if s.published_at else None,
                 # 未分配机器 = null；已分配只给编号/链接/有没有密码。
                 "machine": project_machines.get(s.project_id),
+                "deleted": s.deleted,
             }
             for s in summaries
         ],
         "error_count": cache.error_count() if cache else 0,
     }
+
+
+# ---------- 项目软删除 / 恢复 ----------
+# 只在库里打标记：Google 表格里的行不动，映射 / 提审任务 / 播报记录 / hash 缓存全部保留。
+# 删除与恢复都不发任何 Telegram 消息、不触发状态变更播报；只写审计。
+
+
+class DeleteProjectBody(BaseModel):
+    confirm_project_id: str
+
+
+def _audit_actor(request: Request) -> tuple[str, str | None]:
+    """审计里的操作人：有 review 会话就用会话身份，否则记 web（总览页本身没有登录）。"""
+    try:
+        from src.web.review_auth import SESSION_COOKIE, resolve_session
+
+        session = resolve_session(
+            request.app.state.store, request.cookies.get(SESSION_COOKIE)
+        )
+        if session is not None:
+            return session.actor, session.session_id[:8]
+    except Exception:  # noqa: BLE001 —— 审计不能因为取身份失败而丢
+        pass
+    return "web", None
+
+
+def _delete_warnings(request: Request, project_id: str) -> dict:
+    """删除前的额外提示（**只提示，不禁止**）：有在跑的提审任务 / 已绑机器。"""
+    store = request.app.state.store
+    in_flight: list[dict] = []
+    try:
+        from src.models.review import REVIEW_TASK_IN_FLIGHT_STATUSES
+
+        in_flight = [
+            {"task_id": t.task_id, "status": t.status}
+            for t in store.list_review_tasks(project_id)
+            if t.status in REVIEW_TASK_IN_FLIGHT_STATUSES
+        ]
+    except Exception:  # noqa: BLE001
+        in_flight = []
+    machines: list[str] = []
+    machine_store = getattr(request.app.state, "vps_machine_store", None)
+    if machine_store is not None:
+        try:
+            machines = [m["machine_id"] for m in machine_store.machines_of_project(project_id)]
+        except Exception:  # noqa: BLE001
+            machines = []
+    return {"in_flight_tasks": in_flight, "bound_machines": machines}
+
+
+@router.get("/projects/{project_id}/delete-info")
+async def get_project_delete_info(request: Request, project_id: str):
+    """删除确认框要用的信息：有没有在跑的任务 / 有没有绑机器（只提示，不拦）。"""
+    cache = request.app.state.cache
+    project = cache.get(project_id, include_deleted=True) if cache else None
+    if project is None:
+        raise HTTPException(status_code=404, detail=f"project {project_id} not found")
+    info = _delete_warnings(request, project_id)
+    info.update({
+        "project_id": project_id,
+        "project_name": project.project_name or "",
+        "already_deleted": cache.is_deleted(project_id),
+    })
+    return info
+
+
+@router.post("/projects/{project_id}/delete")
+async def delete_project(request: Request, project_id: str, body: DeleteProjectBody):
+    """软删除：必须输入完整项目编号二次确认；有任务 / 有机器只提示，不拦。"""
+    app = request.app
+    cache = app.state.cache
+    store = app.state.store
+    if cache is None:
+        raise HTTPException(status_code=503, detail="cache not initialized")
+    project = cache.get(project_id, include_deleted=True)
+    if project is None:
+        raise HTTPException(status_code=404, detail=f"project {project_id} not found")
+    if cache.is_deleted(project_id):
+        raise HTTPException(status_code=409, detail="项目已经是已删除状态")
+    if (body.confirm_project_id or "").strip() != project_id:
+        raise HTTPException(
+            status_code=400, detail="输入的项目编号与要删除的项目不一致，没有删除",
+        )
+
+    warnings = _delete_warnings(request, project_id)
+
+    # 已绑的机器自动解绑 —— 走机器表现有的解绑逻辑，不另写一套。
+    unbound: list[str] = []
+    machine_store = getattr(app.state, "vps_machine_store", None)
+    if machine_store is not None:
+        for machine in machine_store.machines_of_project(project_id):
+            machine_store.unbind(machine["machine_id"], project_id)
+            unbound.append(machine["machine_id"])
+
+    now = datetime.now(timezone.utc)
+    actor, actor_id = _audit_actor(request)
+    store.mark_project_deleted(project_id, now, actor, "overview")
+    cache.mark_deleted(project_id)
+    # 审计先落库：标记和解绑已经生效，不能因为后面任何一步出错而丢掉「谁删的」记录。
+    from src.models.review import ReviewAudit
+
+    store.append_review_audit(ReviewAudit(
+        str(uuid4()), f"project:{project_id}", actor, "project_deleted", now,
+        actor_id=actor_id, after="source=overview",
+    ))
+    # 待播队列里压着的变化直接丢掉（已删除项目不播报）。尽力而为：清不掉也只影响
+    # 「已删除项目还会不会播」，播报侧本身还会再拦一次已删除项目。
+    refresher = getattr(app.state, "refresher", None)
+    queue = getattr(refresher, "pending_changes", None) if refresher is not None else None
+    if queue is not None:
+        try:
+            queue.ack(project_id)
+        except Exception:  # noqa: BLE001
+            pass
+    return {
+        "ok": True,
+        "project_id": project_id,
+        "unbound_machines": unbound,
+        "warnings": warnings,
+    }
+
+
+@router.post("/projects/{project_id}/restore")
+async def restore_project(request: Request, project_id: str):
+    """恢复：摘掉已删除标记。机器不会自动绑回去（删除时已解绑），需要重新分配。"""
+    app = request.app
+    cache = app.state.cache
+    store = app.state.store
+    if cache is None:
+        raise HTTPException(status_code=503, detail="cache not initialized")
+    project = cache.get(project_id, include_deleted=True)
+    if project is None:
+        raise HTTPException(status_code=404, detail=f"project {project_id} not found")
+    if not cache.is_deleted(project_id):
+        raise HTTPException(status_code=409, detail="项目没有被删除")
+
+    now = datetime.now(timezone.utc)
+    actor, actor_id = _audit_actor(request)
+    store.unmark_project_deleted(project_id)
+    cache.unmark_deleted(project_id)
+    from src.models.review import ReviewAudit
+
+    store.append_review_audit(ReviewAudit(
+        str(uuid4()), f"project:{project_id}", actor, "project_restored", now,
+        actor_id=actor_id, after="source=overview",
+    ))
+    return {"ok": True, "project_id": project_id}
 
 
 @router.get("/projects/new-form-fields")

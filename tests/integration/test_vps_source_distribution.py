@@ -27,9 +27,9 @@ OTHER_IDS = ["K1-0001", "K1-0002", "DUND-0002(0001B)-H", "NOPREFIX"]
 ALL_IDS = MD_IDS + OTHER_IDS
 
 
-def _project(pid: str) -> Project:
-    return Project(project_id=pid, project_name=pid, status=StatusCode.PUBLISHED,
-                   status_raw=StatusCode.PUBLISHED.value)
+def _project(pid: str, status: StatusCode = StatusCode.PUBLISHED) -> Project:
+    return Project(project_id=pid, project_name=pid, status=status,
+                   status_raw=status.value)
 
 
 @pytest.fixture
@@ -109,6 +109,8 @@ def test_preview_dedupes_and_accepts_empty(env):
 
 
 def test_search_items_carry_source(env):
+    # 候选只列「等待提审」且未绑机器的项目：这里把项目换成等待提审再验证来源字段。
+    env.cache.replace([_project(pid, StatusCode.WAITING_SUBMIT) for pid in ALL_IDS])
     items = env.http.get("/api/vps/projects/search", params={"q": "dund"}).json()["items"]
     assert items and items[0]["source"] == "DUND"
 

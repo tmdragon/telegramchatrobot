@@ -51,6 +51,8 @@ class ProjectSummary:
     published_at: Optional[datetime] = None
     # 平台派生:gp(Google Play) | ios(iOS App Store),由 project_id 推断
     platform: str = "gp"
+    # 软删除标记（只在 include_deleted=True 时才会出现在列表里）
+    deleted: bool = False
 
 
 class ProjectCache:
@@ -58,6 +60,8 @@ class ProjectCache:
         self._projects: dict[str, Project] = {}
         self._last_refresh: Optional[datetime] = None
         self._error_count: int = 0
+        # 软删除标记（project_id）。数据仍然留在 _projects 里，恢复时不用重新拉表。
+        self._deleted: set[str] = set()
 
     def replace(self, projects: list[Project]) -> None:
         self._projects = {p.project_id: p for p in projects}
@@ -65,14 +69,37 @@ class ProjectCache:
         # 成功刷新视为无错误；错误计数由 refresher 单独写入
         self._error_count = 0
 
+    # ---------- 软删除标记 ----------
+
+    def set_deleted(self, project_ids) -> None:
+        """整表替换已删除标记（刷新 / 启动时从库里同步）。"""
+        self._deleted = {pid for pid in (project_ids or set())}
+
+    def is_deleted(self, project_id: str) -> bool:
+        return project_id in self._deleted
+
+    def mark_deleted(self, project_id: str) -> None:
+        self._deleted.add(project_id)
+
+    def unmark_deleted(self, project_id: str) -> None:
+        self._deleted.discard(project_id)
+
+    def deleted_ids(self) -> set[str]:
+        return set(self._deleted)
+
     def set_error_count(self, n: int) -> None:
         self._error_count = n
 
-    def get(self, project_id: str) -> Optional[Project]:
+    def get(self, project_id: str, *, include_deleted: bool = False) -> Optional[Project]:
+        """默认看不到已删除项目：详情页、接口、下拉、定时任务都按「不存在」处理。"""
+        if project_id in self._deleted and not include_deleted:
+            return None
         return self._projects.get(project_id)
 
-    def list_projects(self) -> list[Project]:
-        return list(self._projects.values())
+    def list_projects(self, *, include_deleted: bool = False) -> list[Project]:
+        if include_deleted:
+            return list(self._projects.values())
+        return [p for pid, p in self._projects.items() if pid not in self._deleted]
 
     def last_refresh_at(self) -> Optional[datetime]:
         return self._last_refresh
@@ -123,10 +150,15 @@ class ProjectCache:
                     f.value = new_value
         return original
 
-    def list_summaries(self, now: Optional[datetime] = None) -> list[ProjectSummary]:
+    def list_summaries(
+        self, now: Optional[datetime] = None, *, include_deleted: bool = False
+    ) -> list[ProjectSummary]:
         now = now or datetime.now(timezone.utc)
         out: list[ProjectSummary] = []
         for p in self._projects.values():
+            deleted = p.project_id in self._deleted
+            if deleted and not include_deleted:
+                continue
             editable = 0
             locked: list[str] = []
             for sv in p.sheets:
@@ -159,5 +191,6 @@ class ProjectCache:
                 last_store_check_result=p.last_store_check_result,
                 published_at=p.published_at,
                 platform=p.platform,
+                deleted=deleted,
             ))
         return out

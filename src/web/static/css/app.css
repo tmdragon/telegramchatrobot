@@ -439,6 +439,77 @@ a:hover { text-decoration: underline; }
 .overview-row__id:hover { text-decoration: underline; }
 .overview-row__name { color: var(--c-text); }
 .overview-row__name--placeholder { color: var(--c-text-subtle); font-style: italic; }
+/* 包名：与项目名同一格、第二行小字灰色；不新增列，表格不变宽。 */
+.overview-row__package {
+  display: block;
+  margin-top: 2px;
+  font-size: 12px;
+  line-height: 1.35;
+  color: var(--c-text-muted);
+  word-break: break-all;
+}
+.overview-row__package--empty { color: var(--c-text-subtle); }
+/* 已删除的行：默认不显示（服务端就带 display:none），勾选「显示已删除」才出现。 */
+.overview-row--deleted { background: var(--c-surface-2, rgba(127, 127, 127, 0.06)); }
+.overview-row--deleted .overview-row__name,
+.overview-row--deleted .overview-row__id { color: var(--c-text-muted); text-decoration: line-through; }
+.overview-row__deleted-badge {
+  display: inline-block;
+  margin-top: 2px;
+  padding: 0 6px;
+  font-size: 11px;
+  border-radius: 999px;
+  border: 1px solid var(--c-border);
+  color: var(--c-danger, #c8473a);
+}
+.overview-row__delete,
+.overview-row__restore {
+  margin-left: 6px;
+  padding: 2px 8px;
+  font-size: 12px;
+  border-radius: var(--r-sm);
+  border: 1px solid var(--c-border);
+  background: none;
+  color: var(--c-text-muted);
+  cursor: pointer;
+}
+.overview-row__delete:hover { color: var(--c-danger, #c8473a); border-color: var(--c-danger, #c8473a); }
+.overview-row__restore { color: var(--c-primary); border-color: var(--c-primary); }
+.overview-filter--check {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 12px;
+  color: var(--c-text-muted);
+  white-space: nowrap;
+}
+.btn--danger { background: var(--c-danger, #c8473a); color: #fff; border-color: var(--c-danger, #c8473a); }
+.btn--danger:disabled { opacity: 0.5; cursor: not-allowed; }
+.delete-project__note { font-size: 13px; color: var(--c-text-muted); margin: 0 0 var(--s-3); }
+.delete-project__warnings {
+  margin: 0 0 var(--s-3);
+  padding: 8px 10px;
+  font-size: 13px;
+  border-radius: var(--r-sm);
+  background: rgba(220, 80, 80, 0.12);
+  color: #c8473a;
+}
+.delete-project__warnings[hidden] { display: none; }
+.overview-toast {
+  position: fixed;
+  right: 16px;
+  bottom: 16px;
+  z-index: 60;
+  max-width: 420px;
+  padding: 8px 12px;
+  font-size: 13px;
+  border-radius: var(--r-sm);
+  border: 1px solid var(--c-border);
+  background: var(--c-surface);
+  box-shadow: var(--sh-lg, 0 4px 12px rgba(0, 0, 0, 0.12));
+}
+.overview-toast[hidden] { display: none; }
+.overview-toast[data-type="err"] { color: #c8473a; border-color: #c8473a; }
 .overview-row__dwell { color: var(--c-text-muted); font-size: 12px; font-variant-numeric: tabular-nums; }
 .overview-row__published-at { color: var(--c-text-muted); font-size: 12px; font-variant-numeric: tabular-nums; }
 .overview-row__published-at--empty { color: var(--c-text-subtle); }
@@ -1657,6 +1728,8 @@ a.chip:hover {
 .vps-picker__list button:hover { background: var(--c-surface-2); }
 .vps-picker__hint { margin-top: 2px; font-size: 12px; color: var(--c-danger); }
 .vps-picker__hint:empty { display: none; }
+/* 已绑机器的改绑兜底候选：标出绑在哪台机器上（默认不出现，敲完整编号才搜得到）。 */
+.vps-picker__bound { color: var(--c-warning, var(--c-text-muted)); font-weight: 600; }
 .vps-chip--picked { background: var(--c-primary-soft); border-color: var(--c-primary); color: var(--c-primary); }
 .vps-chip__x { margin-left: 4px; padding: 0 4px; font-size: 12px; background: none; border: none; color: inherit; cursor: pointer; }
 /* 有效期标记 + 行内「更新链接」面板 */

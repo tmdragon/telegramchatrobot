@@ -38,7 +38,7 @@
           <div class="vps-src-hint" data-source-existing hidden></div>
           <div class="vps-src-hint" data-source-live></div>
         </div>
-        <span class="vps-muted">搜索后点选；一台机器可绑多个项目；一个项目只能绑一台机器；来源分布只是提示，不会拦你</span>
+        <span class="vps-muted">搜索后点选；一台机器可绑多个项目；一个项目只能绑一台机器；来源分布只是提示，不会拦你；候选只列「等待提审」且未绑机器的项目（敲完整编号可搜到已绑机器的项目，用于改绑）</span>
       </div>
       <div class="vps-form-row">
         <label class="vps-label" for="vps-note">备注</label>
@@ -175,16 +175,31 @@
     }).join(' ');
   }
 
-  async function verifyIds(ids) {
-    // 用同一个后台接口核对「这些编号真的存在吗」，返回不存在的那些。
+  // 候选规则在后台接口里判（/api/vps/projects/search）：
+  //   只有「等待提审」且未绑机器的项目进候选；已绑机器的只在敲完整编号时作为改绑兜底出现。
+  // 这里把「不存在 / 被规则拦下 / 已绑机器（要改绑得在候选里点选）」三类分开，好给用户说清楚。
+  async function checkIds(ids) {
     const unknown = [];
+    const refused = [];
+    const rebind = [];
     for (const id of ids) {
       const data = await searchProjects(id, 50);
-      const hit = (data.items || []).some(
-        (it) => it.project_id.toLowerCase() === id.toLowerCase());
-      if (!hit) unknown.push(id);
+      const sameId = (it) => it.project_id.toLowerCase() === id.toLowerCase();
+      const hit = (data.items || []).find(sameId);
+      if (hit) {
+        if ((hit.bound_machine_ids || []).length) {
+          rebind.push({ project_id: hit.project_id, machines: hit.bound_machine_ids });
+        }
+        continue;
+      }
+      const blocked = (data.blocked || []).find(sameId);
+      if (blocked) {
+        refused.push({ project_id: blocked.project_id, status_label: blocked.status_label });
+      } else {
+        unknown.push(id);
+      }
     }
-    return unknown;
+    return { unknown, refused, rebind };
   }
 
   function makePicker(root) {
@@ -216,13 +231,28 @@
         + renderSourceChips(distributionOf(selected || []));
     }
 
-    function renderList(items) {
-      const usable = items.filter((it) => !selected.includes(it.project_id));
-      if (!usable.length) { list.hidden = true; list.innerHTML = ''; return; }
-      list.innerHTML = usable.map((it) =>
-        `<li><button type="button" data-pick="${esc(it.project_id)}">` +
-        `${esc(it.project_id)} · ${esc(it.project_name || '（未命名）')} · ${esc(it.status_label)}` +
-        (it.source ? ` · 来源 ${esc(it.source)}` : '') + `</button></li>`).join('');
+    function renderList(items, blocked) {
+      const usable = (items || []).filter((it) => !selected.includes(it.project_id));
+      if (!usable.length) {
+        list.hidden = true;
+        list.innerHTML = '';
+        // 搜不到要说清楚为什么：候选只含「等待提审」且未绑机器的项目。
+        if ((blocked || []).length) {
+          hint.textContent = `没有可选项目：命中的 ${blocked.length} 个不是「等待提审」或已绑机器（敲完整编号可搜到已绑机器的项目）。`;
+        }
+        return;
+      }
+      // 顺序由后台给：已绑机器的改绑兜底候选永远排在最后。
+      list.innerHTML = usable.map((it) => {
+        const bound = it.bound_machine_ids || [];
+        const boundTag = bound.length
+          ? ` · <span class="vps-picker__bound">已绑 ${esc(bound.join('、'))}</span>`
+          : '';
+        return `<li><button type="button" data-pick="${esc(it.project_id)}"`
+          + (bound.length ? ' data-rebind="1"' : '') + `>`
+          + `${esc(it.project_id)} · ${esc(it.project_name || '（未命名）')} · ${esc(it.status_label)}`
+          + (it.source ? ` · 来源 ${esc(it.source)}` : '') + boundTag + `</button></li>`;
+      }).join('');
       list.hidden = false;
     }
 
@@ -234,9 +264,21 @@
         return;
       }
       const ids = splitIds(text);
-      const unknown = await verifyIds(ids);
+      const { unknown, refused, rebind } = await checkIds(ids);
       if (unknown.length) {
         hint.textContent = `项目编号不存在：${unknown.join('、')}（没有加入）`;
+        return;
+      }
+      if (refused.length) {
+        hint.textContent = '只有「等待提审」状态的项目能关联机器：'
+          + refused.map((r) => `${r.project_id}（当前：${r.status_label}）`).join('、')
+          + '（没有加入）';
+        return;
+      }
+      if (rebind.length) {
+        // 已绑机器的项目不在这里悄悄加进去：改绑要用户在候选里点选，保存时还会弹确认框。
+        hint.textContent = rebind.map((r) => `${r.project_id} 已绑 ${r.machines.join('、')}`).join('；')
+          + '：要改绑请在候选列表里点选。';
         return;
       }
       ids.forEach((id) => { if (!selected.includes(id)) selected.push(id); });
@@ -251,7 +293,7 @@
       if (!text || !looksLikeIds(text)) { list.hidden = true; return; }
       timer = setTimeout(async () => {
         const data = await searchProjects(text, 20);
-        renderList(data.items || []);
+        renderList(data.items || [], data.blocked || []);
       }, 250);
     });
     input.addEventListener('keydown', (event) => {
@@ -266,7 +308,10 @@
       const id = btn.dataset.pick;
       if (!selected.includes(id)) selected.push(id);
       input.value = '';
-      hint.textContent = '';
+      // 改绑兜底：选是选了，真正的改绑在保存时由后台 409 → 确认框把关，取消什么都不动。
+      hint.textContent = btn.dataset.rebind
+        ? `${id} 已绑在别的机器上：保存时会先弹确认框，确认才改绑，取消什么都不动。`
+        : '';
       list.hidden = true;
       refreshSources();
     });

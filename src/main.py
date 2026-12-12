@@ -58,6 +58,11 @@ def main(argv: list[str] | None = None) -> int:
 
     # 把首次拉到的项目灌进 cache（UI 立即可见，无需等 background refresher）
     cache.replace(projects)
+    # 软删除标记以库为准：启动时同步一次，已删除项目不会因为这次拉表重新出现。
+    try:
+        cache.set_deleted(store.list_deleted_project_ids())
+    except Exception as e:  # noqa: BLE001
+        print(f"[warn] 读取已删除项目标记失败: {e}")
     # 从 project_state 表恢复 status_changed_at,避免重启后 dwell_seconds 归零。
     # (BackgroundRefresher 也会调,但要等下一个 refresh tick 才生效,期间 UI 显示 0)
     store.hydrate_project_state(projects)

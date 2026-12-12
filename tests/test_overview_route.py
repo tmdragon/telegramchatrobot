@@ -82,3 +82,42 @@ def test_overview_links_to_project_detail(client_with_cache):
     r = client.get("/")
     assert r.status_code == 200
     assert "/project/PRJ-002" in r.text
+
+
+def _cached_project(pid: str, package_name):
+    return Project(
+        project_id=pid,
+        project_name=f"项目 {pid}",
+        package_name=package_name,
+        status=StatusCode.MAKING,
+        status_changed_at=datetime(2026, 9, 18, 12, 0, tzinfo=timezone.utc),
+        sheets=[],
+    )
+
+
+def test_overview_row_shows_package_name_under_project_name(client_with_cache):
+    client, cache = client_with_cache
+    cache.replace([_cached_project("PRJ-003", "com.example.prj003")])
+    r = client.get("/")
+    assert r.status_code == 200
+    assert "com.example.prj003" in r.text
+    assert 'class="overview-row__package"' in r.text
+
+
+def test_overview_row_shows_placeholder_when_package_missing(client_with_cache):
+    client, cache = client_with_cache
+    cache.replace([_cached_project("PRJ-004", None)])
+    r = client.get("/")
+    assert r.status_code == 200
+    # 没登记包名：给个不刺眼的占位，不报错、不留空
+    assert 'overview-row__package--empty' in r.text
+    assert "未登记" in r.text
+
+
+def test_overview_live_js_renders_package_for_dynamic_rows():
+    """动态新增的行也要带包名，且仍然只有 8 列（不串列）。"""
+    js = (Path(__file__).resolve().parent.parent / "src" / "web" / "static" / "js"
+          / "overview-live.js").read_text(encoding="utf-8")
+    # 第三个参数是本轮新增的「已删除」标记，动态行同样要带上。
+    assert '_nameCellHtml(p.project_name || "", p.package_name || "", Boolean(p.deleted))' in js
+    assert "overview-row__package--empty" in js

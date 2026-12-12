@@ -22,6 +22,7 @@ from fastapi.responses import HTMLResponse, RedirectResponse
 from pydantic import BaseModel
 
 from src.models.review import ReviewAudit
+from src.models.status import StatusCode
 from src.web.customer_source import distribution, source_of
 from src.web.review_auth import SESSION_COOKIE, authenticate
 from src.web.vps_expiry import expiry_state
@@ -40,6 +41,10 @@ router = APIRouter(prefix="/api/vps")
 pages = APIRouter()
 
 _MASK = "••••••"
+
+# 「关联项目」下拉只列这个状态的项目：机器是给提审用的（下载 AAB、校验 SHA256、
+# 人工传 Play Console），更早的状态用不到机器，过了审就该放掉。
+_PICKER_STATUS = StatusCode.WAITING_SUBMIT.value
 
 
 class MachineBody(BaseModel):
@@ -253,33 +258,73 @@ def list_machines(request: Request):
 
 @router.get("/projects/search")
 def search_projects(request: Request, q: str = "", limit: int = 20):
-    """按项目编号模糊搜索（给「关联项目」的搜索框用）。
+    """「关联项目」下拉的候选（给 VPS 管理页的搜索框用）。
 
-    - 数据来源与占用判定完全一致：``app.state.cache`` 里的项目快照，不另拉一份；
-    - 匹配规则：编号里**包含**关键字即可（不区分大小写，支持中间字符）；
-    - 按编号排序，最多返回 ``limit`` 条（默认 20，上限 50），``total`` 是命中总数。
+    机器是给提审用的，所以候选有硬规则：
+
+    - **只有「等待提审」的项目能选**（更早的状态用不到机器，过了审就该放掉）；
+    - **已经绑了机器的项目默认不出现**（一个项目只能绑一台机器）；
+    - **改绑兜底**：敲**完整**项目编号时，已绑机器的项目仍会作为候选返回，
+      标出 ``bound_machine_ids``、``rebind=True``，并排在候选最后；点选后照旧走
+      409 → 确认框 → 改绑，取消什么都不动。
+
+    被规则拦下的命中项放在 ``blocked`` 里（只用于给用户解释为什么搜不到，不进候选）。
+    数据来源与占用判定完全一致：``app.state.cache`` 里的项目快照，不另拉一份。
     """
     _identity(request)
     needle = (q or "").strip().lower()
     limit = max(1, min(int(limit or 20), 50))
     if not needle:
-        return {"items": [], "total": 0, "limit": limit}
+        return {"items": [], "total": 0, "limit": limit, "blocked": [], "blocked_total": 0}
     cache = getattr(request.app.state, "cache", None)
     matched = [
         p for p in (cache.list_projects() if cache else [])
         if needle in (p.project_id or "").lower()
     ]
     matched.sort(key=lambda p: p.project_id)
-    items = [
-        {
-            "project_id": p.project_id,
-            "project_name": p.project_name or "",
-            "status_label": project_status_label(p),
-            "source": source_of(p.project_id),
+    project_to_machines: dict[str, list[str]] = {}
+    for machine_id, projects in _machines(request).all_bindings().items():
+        for pid in projects:
+            project_to_machines.setdefault(pid, []).append(machine_id)
+
+    def _entry(project) -> dict:
+        status = getattr(getattr(project, "status", None), "value",
+                         getattr(project, "status", None))
+        return {
+            "project_id": project.project_id,
+            "project_name": project.project_name or "",
+            "status": status or "",
+            "status_label": project_status_label(project),
+            "source": source_of(project.project_id),
+            "bound_machine_ids": sorted(project_to_machines.get(project.project_id, [])),
         }
-        for p in matched[:limit]
-    ]
-    return {"items": items, "total": len(matched), "limit": limit}
+
+    items: list[dict] = []
+    fallback: list[dict] = []
+    blocked: list[dict] = []
+    for project in matched:
+        entry = _entry(project)
+        if entry["status"] != _PICKER_STATUS:
+            entry["reason"] = "status"
+            blocked.append(entry)
+            continue
+        if not entry["bound_machine_ids"]:
+            items.append(entry)
+            continue
+        if needle == (project.project_id or "").lower():
+            entry["rebind"] = True
+            fallback.append(entry)
+        else:
+            entry["reason"] = "bound"
+            blocked.append(entry)
+    items.extend(fallback)  # 已绑机器的兜底候选永远排在最后
+    return {
+        "items": items[:limit],
+        "total": len(items),
+        "limit": limit,
+        "blocked": blocked[:limit],
+        "blocked_total": len(blocked),
+    }
 
 
 @router.post("/sources/preview")

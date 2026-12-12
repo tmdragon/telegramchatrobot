@@ -124,6 +124,20 @@ class BroadcastSvc:
         self._last_send_error = last_error
         return False
 
+    def _is_deleted(self, project_id: str) -> bool:
+        """这个项目是不是已被软删除。
+
+        只认「真的返回 True」：测试里的 cache 常是 MagicMock，任何属性都是真值，
+        宽松判断会把所有项目都当成已删除，整条播报链路被静默跳过。
+        """
+        checker = getattr(self.cache, "is_deleted", None) if self.cache is not None else None
+        if not callable(checker):
+            return False
+        try:
+            return checker(project_id) is True
+        except Exception:  # noqa: BLE001 —— 判断不了就按未删除处理，不能吞掉播报
+            return False
+
     async def broadcast_project(
         self,
         project: Project,
@@ -146,6 +160,13 @@ class BroadcastSvc:
             {sent, skipped, failed}
         """
         self._last_send_error = None
+
+        # 已删除的项目一律不播报（删除发生在入队之后也要拦住）。
+        # 只认「真的返回 True」：缓存对象在测试里常是 MagicMock，任何属性都是真值，
+        # 用宽松判断会把所有项目都当成已删除、整条播报链路被静默跳过。
+        if self._is_deleted(project.project_id):
+            log.info("broadcast: %s 已删除，跳过播报", project.project_id)
+            return {"sent": 0, "skipped": 1, "failed": 0, "deleted": True}
 
         try:
             mappings: list[Mapping] = await asyncio.to_thread(self.mapping_repo.load_all)
@@ -338,6 +359,9 @@ class BroadcastSvc:
                 sent += 1
                 # 只摘掉这一条（同一个项目可能还压着别的变化）
                 refresher.pending_changes.ack(project.project_id, status=project.status)
+            elif result.get("deleted"):
+                # 项目已被删除：直接出队，不重试、不告警。
+                refresher.pending_changes.ack(project.project_id)
             elif result.get("failed", 0) > 0:
                 failed += 1
                 attempts = refresher.pending_changes.requeue(project)
@@ -393,6 +417,10 @@ class BroadcastSvc:
                 f"⚠ 立即播报出错: project={project.project_id} {type(exc).__name__}，已放回队列重试"
             )
             return {"sent": 0, "skipped": 0, "failed": 1}
+        if result.get("deleted"):
+            # 项目已删除：不重试、不告警，直接出队。
+            refresher.pending_changes.ack(project.project_id)
+            return result
         if result.get("sent", 0) > 0 and result.get("failed", 0) == 0:
             refresher.pending_changes.ack(project.project_id, status=project.status)
         else:

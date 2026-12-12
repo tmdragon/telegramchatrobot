@@ -11,11 +11,16 @@ const STORAGE_KEY = "cgr.statusChipOrder";
 
 function _applyFilters() {
   const idInput = document.getElementById("filter-id");
+  const pkgInput = document.getElementById("filter-package");
+  const showDeletedBox = document.getElementById("filter-show-deleted");
   const statusFilter = document.getElementById("filter-status");
   const paymentFilter = document.getElementById("filter-payment");
   const counter = document.getElementById("filter-count");
 
   const q = (idInput?.value || "").trim().toLowerCase();
+  // 包名筛选与编号筛选互相独立，两个条件同时生效。
+  const pkgQ = (pkgInput?.value || "").trim().toLowerCase();
+  const showDeleted = Boolean(showDeletedBox?.checked);
   const checkedStatuses = new Set();
   statusFilter?.querySelectorAll("input[type=checkbox]:checked").forEach((cb) => {
     checkedStatuses.add(cb.value);
@@ -29,10 +34,14 @@ function _applyFilters() {
   document.querySelectorAll("#overview-table .overview-row").forEach((tr) => {
     total++;
     const id = (tr.dataset.projectId || "").toLowerCase();
+    const pkg = (tr.dataset.package || "").toLowerCase();
     const rowSt = tr.dataset.status || "";
     const rowPay = tr.dataset.payment || "";
+    const isDeleted = tr.dataset.deleted === "1";
     const match =
       (!q || id.includes(q)) &&
+      (!pkgQ || pkg.includes(pkgQ)) &&
+      (!isDeleted || showDeleted) &&
       checkedStatuses.has(rowSt) &&
       checkedPayments.has(rowPay);
     tr.style.display = match ? "" : "none";
@@ -151,8 +160,12 @@ export function start() {
   _wireSelectAll(statusFilter, statusAllBtn);
   _wireSelectAll(paymentFilter, paymentAllBtn);
 
-  // 搜索框
+  // 搜索框（编号与包名互不影响）
   if (idInput) idInput.addEventListener("input", _applyFilters);
+  const pkgInput = document.getElementById("filter-package");
+  if (pkgInput) pkgInput.addEventListener("input", _applyFilters);
+  const showDeletedBox = document.getElementById("filter-show-deleted");
+  if (showDeletedBox) showDeletedBox.addEventListener("change", _applyFilters);
 
   // 单个 chip 变化
   statusFilter?.querySelectorAll("input[type=checkbox]").forEach((cb) => {

@@ -157,6 +157,14 @@ class BackgroundRefresher:
         is_first_refresh = not self._initialized
         changes: list[Project] = []
 
+        # 软删除标记以库为准：每轮刷新都重新同步一次，标记不会被表格数据冲掉。
+        deleted_ids: set[str] = set()
+        try:
+            deleted_ids = self.store.list_deleted_project_ids()
+        except Exception:  # noqa: BLE001 —— 标记读不到就当没有，不能让刷新整体失败
+            log.warning("refresh: 读取已删除项目标记失败，本轮按未删除处理")
+        self.cache.set_deleted(deleted_ids)
+
         # fetch_all 是同步阻塞 —— 必须 to_thread
         try:
             projects = await asyncio.to_thread(self.sheet_repo.fetch_all, targets)
@@ -209,6 +217,9 @@ class BackgroundRefresher:
                     p for p in changes
                     if not broadcast_dedup.already_sent(p.project_id, p.status)
                 ]
+            # 已删除的项目不算状态变化：不进待播队列、不播报（删除/恢复本身也不发消息）。
+            if deleted_ids:
+                changes = [p for p in changes if p.project_id not in deleted_ids]
             if changes:
                 log.info(
                     "refresh: 检测到 %d 个状态变化（first_refresh=%s）：%s",
