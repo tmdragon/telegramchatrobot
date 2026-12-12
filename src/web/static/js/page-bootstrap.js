@@ -34,11 +34,13 @@ const PAGE_MODULES = {
   settings: () => import("./settings.js"),
   review: () => import("./review-project-picker.js").then(async (m) => {
     m.init();
-    // 选项目 → 查机器 / 拦截创建；失败任务上的「删除」。
+    // 选项目 → 查机器 / 拦截创建；失败任务上的「删除」；任务区域定时轮询。
     const panel = await import("./review-machine-panel.js");
     panel.init();
     const del = await import("./review-task-delete.js");
     del.init();
+    const poll = await import("./review-task-poll.js");
+    poll.init();
   }),
 };
 
