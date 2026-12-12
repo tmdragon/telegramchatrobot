@@ -172,11 +172,30 @@ def test_page_confirm_dialog_states_task_project_and_irreversible(env):
     assert "删了找不回" in text
 
 
-def test_delete_js_posts_then_reloads_and_never_fails_silently():
+def test_delete_js_posts_then_refreshes_task_areas_without_full_reload():
+    """删完只重画任务区域，不整页重载（其它页签填了一半的表单、滚动位置不能丢）。"""
     from pathlib import Path
 
     js = (Path(__file__).resolve().parents[2] / "src" / "web" / "static" / "js"
           / "review-task-delete.js").read_text(encoding="utf-8")
     assert "/api/review/tasks/${encodeURIComponent(taskId)}/delete" in js
-    assert "window.location.reload()" in js
     assert "setError(error.message)" in js
+    # 不再整页重载。
+    assert "window.location.reload()" not in js
+    assert "location.reload()" not in js
+    # 只换掉那三块服务端渲染的任务区域。
+    for area in ("review-progress", "review-recent", "review-details"):
+        assert area in js
+    assert "replaceWith" in js
+    # 新画出来的「重试」按钮要重新绑一次。
+    assert "cgr:review-refreshed" in js
+    # 列表没刷新成功必须明说，不能让人以为没删掉。
+    assert "已删除，但列表没刷新成功" in js
+
+
+def test_page_task_areas_have_ids_for_partial_refresh(env):
+    text = env.http.get("/review").text
+    for area in ('id="review-progress"', 'id="review-recent"', 'id="review-details"'):
+        assert area in text
+    # 页面脚本要能重新绑「从失败步骤重试」按钮。
+    assert "cgr:review-refreshed" in text

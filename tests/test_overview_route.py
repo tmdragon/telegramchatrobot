@@ -121,3 +121,40 @@ def test_overview_live_js_renders_package_for_dynamic_rows():
     # 第三个参数是本轮新增的「已删除」标记，动态行同样要带上。
     assert '_nameCellHtml(p.project_name || "", p.package_name || "", Boolean(p.deleted))' in js
     assert "overview-row__package--empty" in js
+
+
+def test_api_projects_gives_chinese_status_label_and_modifier(client_with_cache):
+    """动态行要和服务端渲染的行一致：显示名（中文）与徽章 modifier 都由接口给。"""
+    client, cache = client_with_cache
+    cache.replace([_cached_project("PRJ-005", "com.example.prj005")])
+
+    row = client.get("/api/projects").json()["projects"][0]
+
+    assert row["status"] == "MAKING"
+    assert row["status_label"] == "我方制作中"
+    assert row["status_modifier"] == "making"
+
+
+def test_api_projects_unknown_status_falls_back_to_unknown(client_with_cache):
+    client, cache = client_with_cache
+    cache.replace([Project(
+        project_id="PRJ-006", project_name="没有状态", status=None,
+        status_changed_at=None, sheets=[],
+    )])
+
+    row = client.get("/api/projects").json()["projects"][0]
+
+    assert row["status"] is None
+    assert row["status_label"] == "未知"
+    assert row["status_modifier"] == "unknown"
+
+
+def test_live_js_badge_uses_server_label_not_raw_code():
+    """状态徽章不能再显示英文原码（WAITING_SUBMIT 这种）。"""
+    js = (Path(__file__).resolve().parent.parent / "src" / "web" / "static" / "js"
+          / "overview-live.js").read_text(encoding="utf-8")
+    assert "status_label" in js and "status_modifier" in js
+    assert "_badgeHtml(p.status, p.status_label, p.status_modifier)" in js
+    # 旧的「自己把原码转成 slug」写法已经删掉。
+    assert 'String(status).toLowerCase().replace(/_/g, "-")' not in js
+    assert "${rawName || status}" not in js

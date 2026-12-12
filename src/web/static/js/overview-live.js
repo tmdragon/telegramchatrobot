@@ -93,19 +93,16 @@ function _formatDwell(sec) {
   return h ? `${d} 天 ${h} 小时` : `${d} 天`;
 }
 
-function _badgeHtml(status, rawName) {
-  // rawName 来自 API（status.value 或 "NONE"）；保留服务端渲染逻辑
-  if (!status) {
-    return `<span class="status-badge status-badge--unknown" data-status-code="">
+function _badgeHtml(status, label, modifier) {
+  // 显示名（中文）与徽章 modifier 都由 /api/projects 给：和 overview.html 服务端渲染出来的行
+  // 完全一致。以前这里自己拼 status 原码，动态新增的行会显示成 WAITING_SUBMIT 这种英文。
+  const code = status || "";
+  const cls = modifier || "unknown";
+  const text = label || "未知";
+  return `<span class="status-badge status-badge--${cls}" data-status-code="${code}">
       <span class="status-badge__dot" aria-hidden="true"></span>
-      <span class="status-badge__name">未知</span>
+      <span class="status-badge__name">${_escape(text)}</span>
     </span>`;
-  }
-  const slug = String(status).toLowerCase().replace(/_/g, "-");
-  return `<span class="status-badge status-badge--${slug}" data-status-code="${status}">
-    <span class="status-badge__dot" aria-hidden="true"></span>
-    <span class="status-badge__name">${rawName || status}</span>
-  </span>`;
 }
 
 function _diffRow(tr, fresh) {
@@ -114,7 +111,7 @@ function _diffRow(tr, fresh) {
   if ((tr.dataset.status || "") !== (fresh.status || "")) {
     tr.dataset.status = fresh.status || "NONE";
     const cell = tr.children[2];
-    if (cell) cell.innerHTML = _badgeHtml(fresh.status);
+    if (cell) cell.innerHTML = _badgeHtml(fresh.status, fresh.status_label, fresh.status_modifier);
     changed = true;
   }
   // 项目名 / 包名 / 已删除标记任一变化都重画这一格（包名与项目名同格，重画要一起带上）。
@@ -232,7 +229,7 @@ function _createRow(p) {
   tr.innerHTML = `
     <td><a href="/project/${_escape(p.project_id)}" class="overview-row__id">${_escape(p.project_id)}</a></td>
     <td>${_nameCellHtml(p.project_name || "", p.package_name || "", Boolean(p.deleted))}</td>
-    <td>${_badgeHtml(p.status)}</td>
+    <td>${_badgeHtml(p.status, p.status_label, p.status_modifier)}</td>
     <td>${_paymentBadgeHtml(p.payment_status)}</td>
     <td><span class="overview-row__dwell" data-dwell-seconds="${dwellSec}">${_formatDwell(dwellSec)}</span></td>
     <td>${published
@@ -318,6 +315,8 @@ async function _tick() {
       project_id: p.project_id,
       project_name: p.project_name,
       status: p.status,
+      status_label: p.status_label,
+      status_modifier: p.status_modifier,
       package_name: p.package_name,
       payment_status: p.payment_status,
       store_status: p.last_store_check_result,

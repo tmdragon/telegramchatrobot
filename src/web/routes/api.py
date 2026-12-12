@@ -18,6 +18,7 @@ from src.models.status import normalize as normalize_status
 from src.sheets.repo import WriteVerificationError
 from src.web.artifact_links import describe_expiry
 from src.web.cache import LOCKED_RECOGNIZED_AS, SECRET_RECOGNIZED_AS
+from src.web.filters import STATUS_DISPLAY
 from src.web.mapping_cache import load_mappings, refresh_mappings
 from src.web.rename import RenameConflict, RenameError, rename_project
 from src.web.vps_info import describe_access
@@ -27,6 +28,24 @@ log = logging.getLogger(__name__)
 _CHAT_ID_RE = re.compile(r"^-?\d+$")
 
 router = APIRouter(prefix="/api")
+
+
+def _status_label(status) -> str:
+    """状态显示名 —— 与 Jinja 的 ``status_badge`` 过滤器同一套映射。
+
+    总览页动态新增 / 更新的行必须和服务端渲染出来的行长得一样（中文名、同一套 modifier），
+    所以显示名由服务端给，前端不再自己拼英文原码。
+    """
+    if status is not None and status in STATUS_DISPLAY:
+        return STATUS_DISPLAY[status][1]
+    return status.value if status is not None else "未知"
+
+
+def _status_modifier(status) -> str:
+    """徽章 modifier（``status-badge--xxx``），未知状态走 unknown，与过滤器一致。"""
+    if status is not None and status in STATUS_DISPLAY:
+        return STATUS_DISPLAY[status][0]
+    return "unknown"
 
 
 class RefreshBody(BaseModel):
@@ -112,6 +131,9 @@ async def get_projects(request: Request, include_deleted: bool = False):
                 "project_name": s.project_name,
                 "package_name": s.package_name,
                 "status": s.status.value if s.status else None,
+                # 显示名与 modifier 一起给前端：动态新增的行和服务端渲染的行完全一致。
+                "status_label": _status_label(s.status),
+                "status_modifier": _status_modifier(s.status),
                 "dwell_seconds": s.dwell_seconds,
                 "payment_status": s.payment_status.value if s.payment_status else None,
                 "store_url": s.store_url,

@@ -1654,6 +1654,8 @@ a.chip:hover {
 .machine-panel__state[data-state="blocked"],
 .machine-panel__state[data-state="error"] { color: var(--c-danger, #c8473a); font-weight: 600; }
 .machine-panel__state[data-state="ok"] { color: var(--c-success, #2f855a); }
+/* warn = 只提示不拦创建（机器多了 / 链接过期 / 机器信息没查到）。 */
+.machine-panel__state[data-state="warn"] { color: var(--c-warning); font-weight: 600; }
 .machine-panel__refresh { margin-left: auto; font-size: 12px; cursor: pointer; }
 .machine-panel__machine { padding: var(--s-2) 0; border-top: 1px solid var(--c-border-soft); }
 .machine-panel__machine-head { display: flex; align-items: center; gap: var(--s-2); flex-wrap: wrap; }

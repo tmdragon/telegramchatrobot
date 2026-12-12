@@ -1,11 +1,17 @@
 // review-machine-panel.js：提审工作台「选项目 → 看这个项目的机器」。
 //
 // 为什么要有：没有机器的任务必然失败，只会多留一条失败任务。所以选完项目立刻查一次，
-// 没绑机器（或绑的机器不可用）就不让点「创建任务」，并把原因写在按钮旁边。
+// 没绑机器（或绑的机器都已停用）就不让点「创建任务」，并把原因写在按钮旁边。
+//
+// 只拦这两种：① 一个机器都没绑；② 绑的机器全部已停用。
+// 其余情况一律只提示、不拦创建（warn 状态，按钮照常可点）：
+//   - 绑了多台可用机器；
+//   - 分享链接已过期；
+//   - 机器信息没查到 / 检查请求失败。
 //
 // 显示内容：系统编号、来源、当前生效的访问链接、访问密码是否已填（默认打码，点「显示」
 // 才取明文，取的动作后端会写审计）、链接是否过期、空闲还是忙碌（忙碌列出占用它的项目）。
-// 忙碌只提示、不拦创建（同项目有任务在跑时新任务排队）。
+// 忙碌同样只提示、不拦创建（同项目有任务在跑时新任务排队）。
 //
 // 实时刷新：选中项目后定时重查，机器被绑/解绑、占用变化、任务开始或结束都能自动更新。
 // 页签口径：只刷当前页签 —— 外壳派 cgr:tab-active {active:false} 就停表，页面隐藏也停，
@@ -14,6 +20,8 @@
 // 切换或清空项目：面板立刻清空并作废在途请求，不残留上一个项目的机器信息。
 
 const POLL_MS = 10_000;
+// 这两种状态不拦创建：ok = 一切正常 / 忙碌只提示；warn = 有情况但只提示。
+const ALLOWED = new Set(["ok", "warn"]);
 
 function _isAutoOn() {
   try { return localStorage.getItem("cgr.autoRefresh") !== "false"; } catch { return true; }
@@ -52,7 +60,7 @@ export function init() {
       stateEl.textContent = text;
       stateEl.dataset.state = state;
     }
-    if (submit) submit.disabled = state !== "ok";
+    if (submit) submit.disabled = !ALLOWED.has(state);
   }
 
   function restart() {
@@ -131,11 +139,14 @@ export function init() {
     machines.forEach((machine) => bodyEl.append(renderMachine(machine)));
     const usable = machines.filter((m) => m.enabled);
     if (!usable.length) {
+      // 拦截 ②：绑的机器全部已停用。
       setState("blocked", "绑定的机器都已停用，不能创建任务。请到「VPS 管理」启用或换一台。");
     } else if (usable.length > 1) {
-      setState("blocked", `绑定了 ${usable.length} 台可用机器，创建任务要求恰好一台。请到「VPS 管理」只留一台。`);
+      // 只提示：机器多了不拦创建。
+      setState("warn", `绑定了 ${usable.length} 台可用机器（创建任务要求恰好一台）。仍可创建任务，但建议先到「VPS 管理」只留一台。`);
     } else if ((usable[0].expiry || {}).state === "expired") {
-      setState("blocked", `${usable[0].machine_id} 的分享链接已过期，不能创建任务。请到「VPS 管理」更新链接。`);
+      // 只提示：链接过期不拦创建。
+      setState("warn", `${usable[0].machine_id} 的分享链接已过期。仍可创建任务，但任务跑到那一步会失败，建议先到「VPS 管理」更新链接。`);
     } else if (usable[0].occupied) {
       setState("ok", `${usable[0].machine_id} 正忙：现在创建会排队，等占用它的任务结束再开始。`);
     } else {
@@ -158,7 +169,8 @@ export function init() {
       if (mine !== token) return;
       lastSignature = "";
       bodyEl.textContent = "";
-      setState("error", `机器信息检查失败（${error.message}），暂时不能创建任务。点「重新检查」重试。`);
+      // 只提示：机器信息没查到 / 检查请求失败时不拦创建。
+      setState("warn", `机器信息没查到（${error.message}），没法确认机器状态。仍可创建任务，点「重新检查」重试。`);
     }
   }
 

@@ -1,7 +1,8 @@
 """提审工作台「选项目 → 看机器」：接口 + 页面接线。
 
 口径（用户 2026-12-13 拍板）：
-- 选中项目后立刻查有没有绑机器；没机器不让点「创建任务」。
+- 选中项目后立刻查有没有绑机器；**只拦两种**：一个机器都没绑、绑的机器全部已停用。
+- 绑了多台可用机器 / 分享链接已过期 / 机器信息没查到（检查请求失败）一律**只提示、不拦创建**。
 - 已绑机器要显示：系统编号 / 来源 / 访问链接 / 密码是否已填（打码）/ 链接是否过期 /
   空闲还是忙碌（忙碌列出占用它的项目）。忙碌只提示，不拦创建。
 - 机器信息要能自动刷新；切换或清空项目时不能残留上一个项目的机器。
@@ -151,5 +152,26 @@ def test_panel_polls_only_while_visible_and_clears_on_switch():
     # 换项目/清空：作废在途请求并清空面板。
     assert "token += 1" in js
     assert 'bodyEl.textContent = ""' in js
-    # 没机器 / 机器不可用都不让建任务；忙碌只提示。
+    # 忙碌只提示。
     assert '"blocked"' in js and '"ok"' in js
+
+
+def test_panel_blocks_only_no_machine_and_all_disabled():
+    """只拦两种；机器多了 / 链接过期 / 机器信息没查到都只提示，按钮照常可点。"""
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[2]
+    js = (root / "src" / "web" / "static" / "js"
+          / "review-machine-panel.js").read_text(encoding="utf-8")
+    # 两处拦截：没绑机器、绑的机器全部停用。
+    assert js.count('setState("blocked"') == 2
+    # 三处只提示：多台可用机器、链接已过期、请求失败。
+    assert js.count('setState("warn"') == 3
+    assert 'setState("error"' not in js
+    # 按钮置灰只看 ALLOWED（ok + warn 可点）。
+    assert "submit.disabled = !ALLOWED.has(state)" in js
+    assert '"warn"' in js
+
+    page = (root / "src" / "web" / "templates" / "review_workflow.html").read_text(encoding="utf-8")
+    # 提交时的第二道拦截同样放行 warn。
+    assert "machineState !== 'ok' && machineState !== 'warn'" in page
