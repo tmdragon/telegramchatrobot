@@ -32,7 +32,14 @@ const PAGE_MODULES = {
   mappings: () => import("./mappings-crud.js"),
   online: () => import("./online.js"),
   settings: () => import("./settings.js"),
-  review: () => import("./review-project-picker.js"),
+  review: () => import("./review-project-picker.js").then(async (m) => {
+    m.init();
+    // 选项目 → 查机器 / 拦截创建；失败任务上的「删除」。
+    const panel = await import("./review-machine-panel.js");
+    panel.init();
+    const del = await import("./review-task-delete.js");
+    del.init();
+  }),
 };
 
 const page = document.body.dataset.page || "overview";

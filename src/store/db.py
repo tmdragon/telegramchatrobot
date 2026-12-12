@@ -364,6 +364,36 @@ class Store:
             )
             conn.commit()
 
+    # ---------- 彻底删除一条提审任务 ----------
+
+    def delete_failed_review_task(self, task_id: str) -> dict | None:
+        """彻底删除一条**仍是 failed** 的提审任务：任务、步骤、审批记录一起删。
+
+        - 审计表（review_audit）不动：留痕不删，「谁删的」也记在里面。
+        - 重试请求、构建记录在各自的 store 里，由调用方清。
+        - 任务不存在或状态不是 failed → 什么都不删，返回 None。判定与删除在同一个事务里，
+          避免「查的时候是 failed、删的时候 worker 已经把它领走」。
+
+        Returns: ``{"steps": n, "approvals": n}``；没删成返回 None。
+        """
+        with self._conn() as conn:
+            row = conn.execute(
+                "SELECT status FROM review_task WHERE task_id = ?", (task_id,)
+            ).fetchone()
+            if row is None or row["status"] != "failed":
+                return None
+            steps = conn.execute(
+                "SELECT COUNT(*) AS n FROM review_step WHERE task_id = ?", (task_id,)
+            ).fetchone()["n"]
+            approvals = conn.execute(
+                "SELECT COUNT(*) AS n FROM review_approval WHERE task_id = ?", (task_id,)
+            ).fetchone()["n"]
+            conn.execute("DELETE FROM review_step WHERE task_id = ?", (task_id,))
+            conn.execute("DELETE FROM review_approval WHERE task_id = ?", (task_id,))
+            conn.execute("DELETE FROM review_task WHERE task_id = ?", (task_id,))
+            conn.commit()
+        return {"steps": steps, "approvals": approvals}
+
     # ---------- 审批 ----------
 
     def create_review_approval(self, approval: ReviewApproval) -> None:

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import re
 import uuid
+from datetime import datetime, timezone
 
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel
@@ -218,6 +219,46 @@ async def retry_task(request: Request, task_id: str):
     retries.request(task_id, actor_id or actor)
     return {"ok": True, "task_id": task_id, "retry_from": reset[0] if reset else None,
             "reset_steps": reset}
+
+
+@router.post("/tasks/{task_id}/delete")
+async def delete_task(request: Request, task_id: str):
+    """彻底删除一条**失败**的提审任务：任务、步骤、重试记录一起删，删了找不回。
+
+    只删这条任务自己的记录：项目、机器绑定、Google 表格都不动，也不发任何 Telegram、
+    不触发状态变更播报。审计留一条 ``review_task_deleted``（谁、何时、哪个项目）。
+
+    非 failed 状态 → 409；未知任务 → 404。
+    """
+    actor, actor_id = _identity(request)
+    store = request.app.state.store
+    task = store.get_review_task(task_id)
+    if task is None:
+        raise HTTPException(status_code=404, detail="task not found")
+    removed = store.delete_failed_review_task(task_id)
+    if removed is None:
+        # 判定与删除是同一个事务：这里说明任务在两次查询之间变了（或本来就不是 failed）。
+        current = store.get_review_task(task_id)
+        if current is None:
+            raise HTTPException(status_code=404, detail="task not found")
+        raise HTTPException(
+            status_code=409,
+            detail=f"只有失败的任务可以删除（当前状态：{current.status}）",
+        )
+    retries = getattr(request.app.state, "review_retry_store", None)
+    if retries is not None:
+        retries.clear(task_id)
+    builds = getattr(request.app.state, "review_build_store", None)
+    if builds is not None:
+        builds.delete(task_id)
+    store.append_review_audit(ReviewAudit(
+        str(uuid.uuid4()), task_id, actor, "review_task_deleted",
+        datetime.now(timezone.utc), actor_id=actor_id,
+        before=task.status, after=f"project={task.project_id}",
+        request_id=_request_id(request),
+    ))
+    return {"ok": True, "task_id": task_id, "project_id": task.project_id,
+            "removed": removed}
 
 
 # ---------- 发布任务（幂等） ----------

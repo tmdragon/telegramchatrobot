@@ -327,6 +327,31 @@ def search_projects(request: Request, q: str = "", limit: int = 20):
     }
 
 
+@router.get("/projects/{project_id}/machines")
+def machines_of_project(request: Request, project_id: str):
+    """这个项目绑了哪些机器 + 每台是空闲还是忙碌。
+
+    提审工作台选完项目要立刻看到这些（没机器就不该点「创建任务」）。字段与机器列表页
+    完全一致（同一个 :func:`_view` / :func:`machine_occupancy`），密码只给打码值；
+    要看明文走 ``/machines/{id}/password``（那边写审计）。
+    """
+    _identity(request)
+    store = _machines(request)
+    projects_by_id, tasks, bindings = _occupancy_context(request)
+    machines = []
+    for machine in store.machines_of_project(project_id):
+        mid = machine["machine_id"]
+        machines.append(_view(
+            machine,
+            machine_occupancy(
+                machine_id=mid, bindings=bindings,
+                projects_by_id=projects_by_id, tasks=tasks,
+            ),
+            bindings.get(mid, []),
+        ))
+    return {"project_id": project_id, "machines": machines, "count": len(machines)}
+
+
 @router.post("/sources/preview")
 async def preview_sources(request: Request):
     """按当前选中的项目算来源分布 —— **只提示，不拦绑定**。

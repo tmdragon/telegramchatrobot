@@ -1616,6 +1616,56 @@ a.chip:hover {
 .review-retry-btn:disabled { opacity: 0.6; cursor: wait; }
 .review-retry-hint { font-size: 12px; color: var(--c-text-subtle); }
 .review-retry-note { font-size: 12px; color: var(--c-warning); }
+
+/* 失败卡片上的「删除」：危险色描边，和「从失败步骤重试」并排但不抢眼。 */
+.review-delete-btn {
+  padding: 4px 12px;
+  font-size: 13px;
+  color: var(--c-danger, #c8473a);
+  background: none;
+  border: 1px solid var(--c-danger, #c8473a);
+  border-radius: var(--r-sm);
+  cursor: pointer;
+}
+.review-delete-btn:hover { background: rgba(220, 80, 80, 0.1); }
+.delete-task__warn { color: var(--c-danger, #c8473a); }
+.delete-task__error { color: var(--c-danger, #c8473a); font-weight: 600; }
+.delete-task__error[hidden] { display: none; }
+.modal__body { margin: 0 0 var(--s-3); font-size: 13px; line-height: 1.6; }
+
+/* 提审工作台：选完项目后显示这个项目的机器（没机器就不让建任务）。 */
+.machine-panel {
+  margin: var(--s-3) 0;
+  padding: var(--s-3);
+  border: 1px solid var(--c-border);
+  border-radius: var(--r-md);
+  background: var(--c-surface);
+  font-size: 13px;
+}
+.machine-panel[hidden] { display: none; }
+.machine-panel__head {
+  display: flex;
+  align-items: center;
+  gap: var(--s-2);
+  margin-bottom: var(--s-2);
+}
+.machine-panel__title { font-weight: 600; }
+.machine-panel__state { color: var(--c-text-muted); }
+.machine-panel__state[data-state="blocked"],
+.machine-panel__state[data-state="error"] { color: var(--c-danger, #c8473a); font-weight: 600; }
+.machine-panel__state[data-state="ok"] { color: var(--c-success, #2f855a); }
+.machine-panel__refresh { margin-left: auto; font-size: 12px; cursor: pointer; }
+.machine-panel__machine { padding: var(--s-2) 0; border-top: 1px solid var(--c-border-soft); }
+.machine-panel__machine-head { display: flex; align-items: center; gap: var(--s-2); flex-wrap: wrap; }
+.machine-panel__provider { color: var(--c-text-muted); }
+.machine-panel__free { color: var(--c-success, #2f855a); font-weight: 600; }
+.machine-panel__busy { color: var(--c-warning); font-weight: 600; }
+.machine-panel__busy-who { color: var(--c-text-muted); font-size: 12px; }
+.machine-panel__row { margin-top: 4px; color: var(--c-text-muted); }
+.machine-panel__link { word-break: break-all; }
+.machine-panel__password { font-family: var(--font-mono, monospace); }
+.machine-panel__show { margin-left: var(--s-2); font-size: 12px; cursor: pointer; }
+.machine-panel__warn { margin-top: 4px; color: var(--c-danger, #c8473a); }
 /* ===== VPS 管理页 ===== */
 .vps-section { margin-bottom: var(--s-6); }
 .vps-section--primary {
