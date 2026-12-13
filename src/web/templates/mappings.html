@@ -13,6 +13,7 @@
   {% include "partials/_error_banner.html" %}
 
   {% if mappings %}
+    <div class="table-scroll">
     <table class="mappings-table">
       <thead>
         <tr>
@@ -52,6 +53,7 @@
         {% endfor %}
       </tbody>
     </table>
+    </div>
   {% else %}
     <p class="empty-state">暂无映射，点上方"新增映射"开始。</p>
   {% endif %}
