@@ -164,113 +164,119 @@
         <div class="overview-card__hint">状态变更自动播报到对应群</div>
       </header>
       <div class="overview-filters">
-        <input type="search"
-               id="filter-id"
-               class="overview-filter overview-filter--search"
-               placeholder="🔍 搜索项目编号…"
-               autocomplete="off">
-        <input type="search"
-               id="filter-package"
-               class="overview-filter overview-filter--search"
-               placeholder="🔍 搜索包名…"
-               autocomplete="off">
-        <button type="button" id="filter-status-all" class="overview-filter overview-filter--toggle">全选</button>
-        <div class="overview-status-filter" id="filter-status">
-          <label class="status-chip status-chip--ordered">
-            <input type="checkbox" value="ORDERED" checked>
-            <span class="status-badge__dot"></span>
-            <span class="status-chip__name">对方下单</span>
-          </label>
-          <label class="status-chip status-chip--making">
-            <input type="checkbox" value="MAKING" checked>
-            <span class="status-badge__dot"></span>
-            <span class="status-chip__name">我方制作中</span>
-          </label>
-          <label class="status-chip status-chip--client-review">
-            <input type="checkbox" value="CLIENT_REVIEW" checked>
-            <span class="status-badge__dot"></span>
-            <span class="status-chip__name">对方验收中</span>
-          </label>
-          <label class="status-chip status-chip--rework">
-            <input type="checkbox" value="REWORK" checked>
-            <span class="status-badge__dot"></span>
-            <span class="status-chip__name">返工中</span>
-          </label>
-          <label class="status-chip status-chip--waiting-aab">
-            <input type="checkbox" value="WAITING_AAB" checked>
-            <span class="status-badge__dot"></span>
-            <span class="status-chip__name">等待AAB包</span>
-          </label>
-          <label class="status-chip status-chip--waiting-submit">
-            <input type="checkbox" value="WAITING_SUBMIT" checked>
-            <span class="status-badge__dot"></span>
-            <span class="status-chip__name">等待提审</span>
-          </label>
-          <label class="status-chip status-chip--submitting">
-            <input type="checkbox" value="SUBMITTING" checked>
-            <span class="status-badge__dot"></span>
-            <span class="status-chip__name">提审中</span>
-          </label>
-          <label class="status-chip status-chip--first-passed">
-            <input type="checkbox" value="FIRST_REVIEW_PASSED" checked>
-            <span class="status-badge__dot"></span>
-            <span class="status-chip__name">一审通过</span>
-          </label>
-          <label class="status-chip status-chip--first-rejected">
-            <input type="checkbox" value="FIRST_REVIEW_REJECTED" checked>
-            <span class="status-badge__dot"></span>
-            <span class="status-chip__name">一审打回</span>
-          </label>
-          <label class="status-chip status-chip--second-review">
-            <input type="checkbox" value="SECOND_REVIEW" checked>
-            <span class="status-badge__dot"></span>
-            <span class="status-chip__name">复审中</span>
-          </label>
-          <label class="status-chip status-chip--remaking">
-            <input type="checkbox" value="REMAKING" checked>
-            <span class="status-badge__dot"></span>
-            <span class="status-chip__name">我方重做中</span>
-          </label>
-          <label class="status-chip status-chip--published">
-            <input type="checkbox" value="PUBLISHED" checked>
-            <span class="status-badge__dot"></span>
-            <span class="status-chip__name">已发布</span>
-          </label>
-          <label class="status-chip status-chip--off-shelf">
-            <input type="checkbox" value="OFF_SHELF" checked>
-            <span class="status-badge__dot"></span>
-            <span class="status-chip__name">已下架</span>
-          </label>
-          <label class="status-chip status-chip--unknown">
-            <input type="checkbox" value="NONE" checked>
-            <span class="status-badge__dot"></span>
-            <span class="status-chip__name">未知</span>
+        {# 第一行：搜索框 + 回款 + 计数 + 显示已删除——一行优先，放不下再换行。 #}
+        <div class="overview-filters__row">
+          <input type="search"
+                 id="filter-id"
+                 class="overview-filter overview-filter--search"
+                 placeholder="🔍 搜索项目编号…"
+                 autocomplete="off">
+          <input type="search"
+                 id="filter-package"
+                 class="overview-filter overview-filter--search"
+                 placeholder="🔍 搜索包名…"
+                 autocomplete="off">
+          <button type="button" id="filter-payment-all" class="overview-filter overview-filter--toggle">全选</button>
+          <div class="overview-status-filter overview-payment-filter" id="filter-payment">
+            <span class="overview-payment-filter__label">回款</span>
+            <label class="status-chip status-chip--paid">
+              <input type="checkbox" value="PAID" checked>
+              <span class="status-badge__dot"></span>
+              <span class="status-chip__name">已回款</span>
+            </label>
+            <label class="status-chip status-chip--unpaid">
+              <input type="checkbox" value="UNPAID" checked>
+              <span class="status-badge__dot"></span>
+              <span class="status-chip__name">未回款</span>
+            </label>
+            <label class="status-chip status-chip--no-payment">
+              <input type="checkbox" value="NONE" checked>
+              <span class="status-badge__dot"></span>
+              <span class="status-chip__name">无记录</span>
+            </label>
+          </div>
+          <span class="overview-filters__count" id="filter-count"></span>
+          <label class="overview-filter overview-filter--check">
+            <input type="checkbox" id="filter-show-deleted">
+            <span>显示已删除</span>
           </label>
         </div>
-        <button type="button" id="filter-payment-all" class="overview-filter overview-filter--toggle">全选</button>
-        <div class="overview-status-filter overview-payment-filter" id="filter-payment">
-          <span class="overview-payment-filter__label">回款</span>
-          <label class="status-chip status-chip--paid">
-            <input type="checkbox" value="PAID" checked>
-            <span class="status-badge__dot"></span>
-            <span class="status-chip__name">已回款</span>
-          </label>
-          <label class="status-chip status-chip--unpaid">
-            <input type="checkbox" value="UNPAID" checked>
-            <span class="status-badge__dot"></span>
-            <span class="status-chip__name">未回款</span>
-          </label>
-          <label class="status-chip status-chip--no-payment">
-            <input type="checkbox" value="NONE" checked>
-            <span class="status-badge__dot"></span>
-            <span class="status-chip__name">无记录</span>
-          </label>
+        {# 第二行：14 个状态 chip 横向排开、自动换行（原来被挤成一整列，把筛选区撑得比列表还高）。 #}
+        <div class="overview-filters__row overview-filters__row--status">
+          <button type="button" id="filter-status-all" class="overview-filter overview-filter--toggle">全选</button>
+          <div class="overview-status-filter" id="filter-status">
+            <label class="status-chip status-chip--ordered">
+              <input type="checkbox" value="ORDERED" checked>
+              <span class="status-badge__dot"></span>
+              <span class="status-chip__name">对方下单</span>
+            </label>
+            <label class="status-chip status-chip--making">
+              <input type="checkbox" value="MAKING" checked>
+              <span class="status-badge__dot"></span>
+              <span class="status-chip__name">我方制作中</span>
+            </label>
+            <label class="status-chip status-chip--client-review">
+              <input type="checkbox" value="CLIENT_REVIEW" checked>
+              <span class="status-badge__dot"></span>
+              <span class="status-chip__name">对方验收中</span>
+            </label>
+            <label class="status-chip status-chip--rework">
+              <input type="checkbox" value="REWORK" checked>
+              <span class="status-badge__dot"></span>
+              <span class="status-chip__name">返工中</span>
+            </label>
+            <label class="status-chip status-chip--waiting-aab">
+              <input type="checkbox" value="WAITING_AAB" checked>
+              <span class="status-badge__dot"></span>
+              <span class="status-chip__name">等待AAB包</span>
+            </label>
+            <label class="status-chip status-chip--waiting-submit">
+              <input type="checkbox" value="WAITING_SUBMIT" checked>
+              <span class="status-badge__dot"></span>
+              <span class="status-chip__name">等待提审</span>
+            </label>
+            <label class="status-chip status-chip--submitting">
+              <input type="checkbox" value="SUBMITTING" checked>
+              <span class="status-badge__dot"></span>
+              <span class="status-chip__name">提审中</span>
+            </label>
+            <label class="status-chip status-chip--first-passed">
+              <input type="checkbox" value="FIRST_REVIEW_PASSED" checked>
+              <span class="status-badge__dot"></span>
+              <span class="status-chip__name">一审通过</span>
+            </label>
+            <label class="status-chip status-chip--first-rejected">
+              <input type="checkbox" value="FIRST_REVIEW_REJECTED" checked>
+              <span class="status-badge__dot"></span>
+              <span class="status-chip__name">一审打回</span>
+            </label>
+            <label class="status-chip status-chip--second-review">
+              <input type="checkbox" value="SECOND_REVIEW" checked>
+              <span class="status-badge__dot"></span>
+              <span class="status-chip__name">复审中</span>
+            </label>
+            <label class="status-chip status-chip--remaking">
+              <input type="checkbox" value="REMAKING" checked>
+              <span class="status-badge__dot"></span>
+              <span class="status-chip__name">我方重做中</span>
+            </label>
+            <label class="status-chip status-chip--published">
+              <input type="checkbox" value="PUBLISHED" checked>
+              <span class="status-badge__dot"></span>
+              <span class="status-chip__name">已发布</span>
+            </label>
+            <label class="status-chip status-chip--off-shelf">
+              <input type="checkbox" value="OFF_SHELF" checked>
+              <span class="status-badge__dot"></span>
+              <span class="status-chip__name">已下架</span>
+            </label>
+            <label class="status-chip status-chip--unknown">
+              <input type="checkbox" value="NONE" checked>
+              <span class="status-badge__dot"></span>
+              <span class="status-chip__name">未知</span>
+            </label>
+          </div>
         </div>
-        <span class="overview-filters__count" id="filter-count"></span>
-        <label class="overview-filter overview-filter--check">
-          <input type="checkbox" id="filter-show-deleted">
-          <span>显示已删除</span>
-        </label>
       </div>
       <table class="overview-table" id="overview-table">
         <thead>
