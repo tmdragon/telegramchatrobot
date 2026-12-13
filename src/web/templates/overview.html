@@ -155,6 +155,9 @@
   </div>
 
   {% if summaries %}
+    {# 检查进度记忆：平时不显示（hidden），有记录时才由 overview-check-memory.js 填内容。
+       放在卡片外面是因为卡片有 overflow:hidden，吸顶（sticky）在里面会失效。 #}
+    <div id="check-memory-bar" class="check-memory-bar" hidden></div>
     <section class="overview-card">
       <header class="overview-card__header">
         <div class="overview-card__title">所有项目</div>

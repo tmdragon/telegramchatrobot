@@ -22,6 +22,8 @@ const PAGE_MODULES = {
     np.init();
     const pd = await import("./project-delete.js");
     pd.init();
+    const mem = await import("./overview-check-memory.js");
+    mem.init();
   }),
   detail: () => import("./inline-edit.js").then(async (m) => {
     m.init();
