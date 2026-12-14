@@ -8,6 +8,8 @@
 // - 标记只表示「本次打开过」，不是项目状态：不改 data-status、不联动任何状态字段。
 // - 「下一个」= 当前可见顺序里，下一条没打开过、且能打开的行；从上次那行往后找，找不到
 //   再从表头绕一圈；全部看过就提示看完了（没机器 / 没链接的行跳不过去）。
+// - 「回到这一行」= 回到上次那行（滚到屏幕中间并高亮）；那行不在列表里或被筛选隐藏时按钮置灰
+//   并写明原因，不静默无反应。仍然只有这一份记忆（localStorage 的 last），不再另记滚动位置。
 // - 只在加载/刷新时把上次那行滚到屏幕中间并高亮；切页签回来不滚（页签要保留滚动位置）。
 // - 现有行为不动：打开 VPS 仍走原来那套（开链接 + 复制密码 + 写审计），这里只补记一笔。
 
@@ -111,14 +113,46 @@ export function init() {
     return b;
   }
 
+  /** 上次那行现在能不能跳回去：不在列表里 / 被筛选隐藏 / 可以跳。 */
+  function lastRow() {
+    const pid = state.last ? state.last.project_id : "";
+    if (!pid) return { tr: null, why: "none" };
+    const tr = _rows().find((row) => row.dataset.projectId === pid) || null;
+    if (!tr) return { tr: null, why: "gone" };
+    if (!_visible(tr)) return { tr: null, why: "filtered" };
+    return { tr, why: "" };
+  }
+
+  function goLast() {
+    const { tr } = lastRow();
+    if (!tr) { renderBar(); return; }
+    tr.scrollIntoView({ block: "center", behavior: "auto" });
+    flash(tr);
+  }
+
   function renderBar() {
     const hasState = Boolean(state.last) || Object.keys(state.viewed).length > 0;
     bar.textContent = "";
     if (!hasState && !jumpPid && !doneNote) { bar.hidden = true; return; }
     bar.hidden = false;
     if (state.last) {
-      bar.appendChild(el("span", "check-memory-bar__text", `上次检查到：${state.last.project_id} · ${_ago(state.last.at)}`));
+      const pid = state.last.project_id;
+      bar.appendChild(el("span", "check-memory-bar__text", `上次检查到：${pid} · ${_ago(state.last.at)}`));
       bar.appendChild(el("span", "check-memory-bar__hint", `已查看 ${Object.keys(state.viewed).length} 行`));
+      // 「回到这一行」：回到上次那行（与「下一个」并列）。那行不在/被筛掉时置灰并写明原因，不静默。
+      const back = button("回到这一行", "check-memory-bar__btn--primary", goLast);
+      const info = lastRow();
+      if (!info.tr) {
+        back.disabled = true;
+        back.title = info.why === "gone" ? "上次那行已不在列表里" : "上次那行被当前筛选隐藏了";
+        bar.appendChild(back);
+        bar.appendChild(el("span", "check-memory-bar__hint check-memory-bar__hint--warn",
+          info.why === "gone"
+            ? `上次那行 ${pid} 已不在列表里。`
+            : `上次那行 ${pid} 被当前筛选隐藏了，放宽筛选才能回到它。`));
+      } else {
+        bar.appendChild(back);
+      }
     }
     if (jumpPid) {
       bar.appendChild(el("span", "check-memory-bar__hint", `下一条：${jumpPid}`));
@@ -190,6 +224,9 @@ export function init() {
 
   // 动态新增/重画的行要补上标记；30 秒刷新完成时顺带把「几分钟前」更新一下。
   bus?.addEventListener("refresh:done", render);
+  // 筛选/搜索一变，上次那行可能就被隐藏了：提示条要跟着更新（置灰 + 写明原因），不能静默。
+  document.addEventListener("input", renderBar);
+  document.addEventListener("change", renderBar);
   // 切回页签只补标记，不滚动（页签之间要保留滚动位置）。
   document.addEventListener("cgr:tab-active", () => _applyMarks(state));
   // 独立打开时顶部状态栏自己也是吸顶的：提示条排在它下面，别把「手动刷新/自动刷新」盖住。

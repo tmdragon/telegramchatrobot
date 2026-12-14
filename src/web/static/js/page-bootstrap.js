@@ -24,6 +24,8 @@ const PAGE_MODULES = {
     pd.init();
     const mem = await import("./overview-check-memory.js");
     mem.init();
+    const top = await import("./overview-back-to-top.js");
+    top.init();
   }),
   detail: () => import("./inline-edit.js").then(async (m) => {
     m.init();
