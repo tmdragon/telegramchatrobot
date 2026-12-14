@@ -6,6 +6,12 @@
 {% set is_hash_field = field.name in ["HASH", "hash", "签名 hash", "jks_sha256"] %}
 {% set is_main_act_field = field.name in ["主activity 的类名", "主activity类名", "主activity", "main_activity", "MainActivity", "LauncherActivity"] %}
 {% set is_derived = is_hash_field or is_main_act_field %}
+{# 「hash值」列开放手工补录（迁移过来的老项目要人工填）：
+   写入位置与自动回写（src/bot/hash_backfill.py 写 recognized_as == "hash_value" 那一格）
+   是同一格，这里只是把这一行从「只读」放开；其它派生字段（jks_sha256 / 主activity）照旧锁着。
+   列名候选与 src/sheets/parser.py 的 HASH_CANDIDATES 保持一致（recognized_as 缺失时按列名兜底）。 #}
+{% set is_manual_hash = field.recognized_as == "hash_value"
+      or field.name in ["hash值", "hash", "哈希值", "Hash", "HASH"] %}
 {# vps_info：机器表（/vps）是唯一来源，这一行按**当前绑定**呈现，不再显示表格那一格的
    「已配置/未配置」（那会跟绑定矛盾）。表格那一格本身只读、不会被改写。 #}
 {% set is_vps_secret = field.recognized_as == "vps_info" %}
@@ -18,20 +24,28 @@
   {% endif %}
 {% endif %}
 {% if is_derived and gp_hash %}
-  {% if is_hash_field and gp_hash.hash_key %}
+  {% if is_manual_hash %}
+    {# 手工补录行以表格里的值为准（刚存进去的值要看得见）；表格这一格为空才回落到
+       gp-packer 缓存，与自动回写之前的显示保持一致。 #}
+    {% if not (field.value or "").strip() and gp_hash.hash_key %}
+      {% set display_value = gp_hash.hash_key %}
+    {% endif %}
+  {% elif is_hash_field and gp_hash.hash_key %}
     {% set display_value = gp_hash.hash_key %}
   {% elif is_main_act_field and gp_hash.main_activity %}
     {% set display_value = gp_hash.main_activity %}
   {% endif %}
 {% endif %}
-{# gp_packer 派生的字段不可内联编辑:值由 server 派生,避免 sheet 写脏后再被覆盖 #}
-{% set is_locked = field.recognized_as in ["project_id", "vps_info"] or is_derived %}
+{# gp_packer 派生的字段不可内联编辑:值由 server 派生,避免 sheet 写脏后再被覆盖。
+   例外：「hash值」列开放手工补录（见上面 is_manual_hash）。 #}
+{% set is_locked = field.recognized_as in ["project_id", "vps_info"] or (is_derived and not is_manual_hash) %}
 <tr class="sheet-row"
     data-field-id="{{ field_id }}"
     data-original="{% if not is_vps_secret %}{{ field.value }}{% endif %}">
   <td class="field-cell__name">{{ field.name }}</td>
   <td class="field-cell {% if is_locked %}field-cell--locked{% else %}field-cell--editable{% endif %}"
       {% if not is_locked %}data-editable="true"{% endif %}
+      {% if is_manual_hash %}data-manual-hash="true" title="点击手工填写 hash值（写进表格同一格，不触发播报）"{% endif %}
       {% if is_vps_secret %}data-secret="true" title="点击显示并编辑"{% endif %}
       data-recognized-as="{{ field.recognized_as or '' }}">
     <span class="field-cell__display{% if is_derived %} hash-value{% endif %}">{{ display_value or "—" }}</span>

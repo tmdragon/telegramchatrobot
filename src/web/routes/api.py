@@ -15,6 +15,7 @@ from pydantic import BaseModel
 
 from src.models.project import Mapping as MappingModel
 from src.models.status import normalize as normalize_status
+from src.sheets.parser import HASH_CANDIDATES
 from src.sheets.repo import WriteVerificationError
 from src.web.artifact_links import describe_expiry
 from src.web.cache import LOCKED_RECOGNIZED_AS, SECRET_RECOGNIZED_AS
@@ -975,6 +976,42 @@ async def get_field_vps_access(request: Request, project_id: str, field_id: str)
     return describe_access(field.value)
 
 
+def _is_hash_value_field(field) -> bool:
+    """是不是「hash值」列 —— 自动回写（src/bot/hash_backfill.py）与手工补录写的是同一格。
+
+    recognized_as 优先；冷启动从快照 hydrate 时这一列可能没有 recognized_as，
+    再按表头名兜底（候选与 HeaderDetector 用的 HASH_CANDIDATES 同一份）。
+    """
+    if field is None:
+        return False
+    if (getattr(field, "recognized_as", None) or "") == "hash_value":
+        return True
+    return (getattr(field, "name", None) or "").strip() in HASH_CANDIDATES
+
+
+def _audit_hash_manual_edit(
+    request: Request, project_id: str, sheet_name: str, row: int, col: int,
+    before: str, after: str,
+) -> bool:
+    """hash 值手工补录的审计：谁改的、改前改后（hash 不是密码，原样记）。
+
+    表格已经写成功了，审计写失败不拦这次保存，只记日志并把 ``audit_written=False`` 带回去。
+    """
+    try:
+        from src.models.review import ReviewAudit
+
+        actor, actor_id = _audit_actor(request)
+        request.app.state.store.append_review_audit(ReviewAudit(
+            str(uuid4()), f"project:{project_id}", actor, "hash_manual_edit",
+            datetime.now(timezone.utc), step_key=f"{sheet_name}!R{row}C{col}",
+            actor_id=actor_id, before=before, after=after,
+        ))
+        return True
+    except Exception:  # noqa: BLE001
+        log.exception("hash 手工补录审计写入失败 (project=%s)", project_id)
+        return False
+
+
 @router.put("/projects/{project_id}/fields/{field_id}")
 async def put_field(request: Request, project_id: str, field_id: str, body: FieldEditBody):
     """字段编辑流程：decode field_id → 校验 → asyncio.to_thread(update_cell) → 更新 cache。
@@ -1036,6 +1073,15 @@ async def put_field(request: Request, project_id: str, field_id: str, body: Fiel
     # 更新 cache
     cache.update_field_value(project_id, spreadsheet_name, sheet_name, row, col, verified)
 
+    # 「hash值」列（手工补录 / 改错重填）单独记审计：谁改的、改前改后。
+    # 这一列不是 status，下面的播报分支只在 recognized_as == "status" 时才进，
+    # 所以手工保存不触发播报、不触发自动发投放信息、不动任何状态字段。
+    audit_written = True
+    if _is_hash_value_field(target_field):
+        audit_written = _audit_hash_manual_edit(
+            request, project_id, sheet_name, row, col, original_value, verified,
+        )
+
     # 若改的是状态列，记录到 status_history
     status_changed = False
     new_status_code = None
@@ -1082,6 +1128,7 @@ async def put_field(request: Request, project_id: str, field_id: str, body: Fiel
         "status_changed": status_changed,
         "new_status_code": new_status_code.value if new_status_code else None,
         "broadcast_triggered": broadcast_triggered,
+        "audit_written": audit_written,
     }
 
 
