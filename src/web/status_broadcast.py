@@ -25,6 +25,8 @@ import logging
 from datetime import datetime, timezone
 from typing import Optional
 
+from src.bot import admin_copy
+from src.bot.admin_status_copy import send_admin_copies
 from src.bot.templates import escape_code_entity, escape_markdown_v2
 from src.web import broadcast_dedup
 
@@ -103,6 +105,34 @@ async def _alert_admin(app, *, project_id: str, failed: int, actor: str) -> None
             log.exception("status broadcast: 告警发送失败 chat=%s", chat_id)
 
 
+async def _copy_to_admin(
+    app,
+    *,
+    project_id: str,
+    project_name: Optional[str],
+    new_status: str,
+    customer_chat_ids: list[str],
+) -> int:
+    """状态变更播报的管理群副本（开关打开才发）。返回成功条数。
+
+    与客户群那份彻底分开：不计入 sent/failed（不触发 ``_alert_admin``）、不进
+    ``broadcast_dedup``、不重试 —— 失败只留一行 broadcast_log。
+    发送与去重逻辑在 ``src/bot/admin_status_copy.py``（与 BroadcastSvc 那条路径共用）。
+    """
+    if not admin_copy.is_enabled(app=app):
+        return 0
+    return await send_admin_copies(
+        bot_service=getattr(app.state, "bot_service", None),
+        store=getattr(app.state, "store", None),
+        admin_chats=admin_copy.admin_targets(app),
+        customer_chats=customer_chat_ids,
+        project_id=project_id,
+        status=new_status,
+        status_code=new_status,
+        text=render_status_change_text(project_id, project_name, new_status),
+    )
+
+
 async def broadcast_status_change(
     app,
     *,
@@ -124,6 +154,11 @@ async def broadcast_status_change(
     chat_ids = await customer_chat_ids(app, project_id)
     if not chat_ids:
         log.info("status broadcast: 项目没有启用的客户群,跳过 project=%s", project_id)
+        # 没有客户群映射：现有行为（只记日志、不告警）不动；管理群副本照发。
+        await _copy_to_admin(
+            app, project_id=project_id, project_name=project_name,
+            new_status=new_status, customer_chat_ids=[],
+        )
         return {"sent": 0, "failed": 0, "chat_ids": []}
 
     text = render_status_change_text(project_id, project_name, new_status)
@@ -160,6 +195,13 @@ async def broadcast_status_change(
         "status broadcast: project=%s status=%s actor=%s sent=%s failed=%s chats=%s",
         project_id, new_status, actor or "-", sent, failed, chat_ids,
     )
+    # 管理群副本（开关打开才发）：与客户群那份分开计，不影响 sent/failed、
+    # 不影响 broadcast_dedup、不触发 _alert_admin。
+    admin_copied = await _copy_to_admin(
+        app, project_id=project_id, project_name=project_name,
+        new_status=new_status, customer_chat_ids=chat_ids,
+    )
+
     if sent > 0:
         # 登记「本进程已成功播报过这条变化」：refresher 的 first_refresh 去重用
         # （status_writer 这条路径只写 status_history、不写 project_state，
@@ -168,4 +210,4 @@ async def broadcast_status_change(
 
     if failed:
         await _alert_admin(app, project_id=project_id, failed=failed, actor=actor)
-    return {"sent": sent, "failed": failed, "chat_ids": chat_ids}
+    return {"sent": sent, "failed": failed, "chat_ids": chat_ids, "admin_copied": admin_copied}

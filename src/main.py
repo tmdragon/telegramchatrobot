@@ -133,6 +133,8 @@ def main(argv: list[str] | None = None) -> int:
         admin_chat_id=int(cfg.admin_chat_id),
         per_status_thresholds=scheduler_cfg.per_status_thresholds,
         admin_broadcast_chats=scheduler_cfg.admin_broadcast_chats,
+        # 状态播报的管理群副本 + 新建订单通知（默认关；scheduler.yaml / 环境变量可开）
+        admin_status_copy_enabled=getattr(scheduler_cfg, "admin_status_copy_enabled", False),
     ) if bot_service is not None else None
 
     # 把 cfg.display_timezone 应用到 templates（播报时间戳按本地时区显示）

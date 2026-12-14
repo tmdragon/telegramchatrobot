@@ -1804,6 +1804,30 @@ async def post_project(request: Request, body: NewProjectBody):
             # 无论成功失败都立刻回源：失败时可能只写了一半，缓存里的旧映射不能继续用。
             await refresh_mappings(app)
 
+    # 3.5 新建订单 → 往管理群发一条通知（用户 2026-12-14：新建完要通知美术/技术开工）。
+    #     - 不受 body.mapping is None 限制：没选客户群的新订单也要通知管理群；
+    #     - 必须在下面 4.5 的「新建即播报」之前发：它会 mark_covered，
+    #       让 ORDERED 状态播报不再给管理群补一份（一次变化管理群恰好一条）；
+    #     - 开关默认关；发送失败只记日志，不回滚项目、不抛异常；
+    #     - 同一 project_id 只发一条（重复提交/重试不会重复通知）。
+    try:
+        from src.bot.new_order_notify import send_new_order_notification
+
+        await send_new_order_notification(
+            app,
+            project_id=pid,
+            project_name=values["project_name"],
+            package_name=values["package_name"],
+            status=values["status"],
+            chat_id=str(body.mapping.chat_id) if body.mapping is not None else "",
+            note=body.mapping.note.strip() if body.mapping is not None else "",
+            a_package=values["a_package"],
+            open_service_url=values["open_service_url"],
+            adjust_key=values["adjust_key"],
+        )
+    except Exception:  # noqa: BLE001 —— 通知是附加动作，不能连累项目创建
+        log.exception("new order notify failed (project=%s)", pid)
+
     # 4. 刷新 cache(整张 sheet 重读,确保一致)
     try:
         new_projects = await asyncio.to_thread(sheet_repo.fetch_all, cfg.spreadsheets)

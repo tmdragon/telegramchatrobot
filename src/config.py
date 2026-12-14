@@ -127,6 +127,10 @@ def _broadcast_config_to_dict(cfg: BroadcastConfig) -> dict:
             "skip_if_no_change": cfg.skip_if_no_change,
             "per_status_thresholds": dict(cfg.per_status_thresholds),
             "admin_broadcast_chats": list(cfg.admin_broadcast_chats),
+            # 管理群副本 / 新建通知开关：不写回去的话，网页端保存过一次配置就会被抹掉。
+            "admin_status_copy_enabled": bool(
+                getattr(cfg, "admin_status_copy_enabled", False)
+            ),
             "refresh_interval_minutes": cfg.refresh_interval_minutes,
             "stuck_status_hours": dict(cfg.stuck_status_hours),
             "store_monitor_interval_minutes": cfg.store_monitor_interval_minutes,

@@ -24,6 +24,8 @@ import time
 from datetime import datetime, timezone
 from typing import Any, Optional
 
+from src.bot import admin_copy
+from src.bot.admin_status_copy import send_admin_copies
 from src.bot.service import BotService
 from src.bot.templates import (
     BroadcastTrigger,
@@ -69,6 +71,7 @@ class BroadcastSvc:
         per_status_thresholds: Optional[dict[str, int]] = None,
         admin_broadcast_chats: Optional[list[str]] = None,
         retry_delays: tuple[float, ...] = (1.0, 2.0, 4.0),
+        admin_status_copy_enabled: bool = False,
     ) -> None:
         self.bot_service = bot_service
         self.mapping_repo = mapping_repo
@@ -83,6 +86,8 @@ class BroadcastSvc:
         # 内部管理群（与 admin_chat_id 私聊告警不同；这些群收所有项目的播报）
         self.admin_broadcast_chats: list[str] = list(admin_broadcast_chats or [])
         self.retry_delays = retry_delays
+        # 状态变更播报的管理群副本开关（用户 2026-12-14）。默认关 = 2026-12-14 之前的行为。
+        self.admin_status_copy_enabled = bool(admin_status_copy_enabled)
         # 同群最小发送间隔：chat_id → 上次发送完成的时间戳
         self._last_send_at: dict[str, float] = {}
 
@@ -191,9 +196,13 @@ class BroadcastSvc:
         for m in proj_mappings:
             if not any(str(chat_id) == str(m.chat_id) for chat_id, _ in targets):
                 targets.append((m.chat_id, m))
-        # 2026-12-10：状态变更播报**只发项目关联的客户群**，不再抄送内部管理群
-        # （admin_broadcast_chats）。管理群的**告警**一条没动：发送失败 / 播报抛错 /
-        # 没有目标群放弃，仍然走 notify_admin 与 _alert_admin。
+        # 2026-12-10：状态变更播报**只发项目关联的客户群**，不再抄送内部管理群。
+        # 2026-12-14（用户拍板「还是都播报」）：管理群副本改由开关
+        # ``admin_status_copy_enabled`` 控制，默认关 = 上面这条旧行为；
+        # 打开后由 :meth:`_send_admin_copies` 单独发（不进 sent_customer_chats、
+        # 不触发投放信息、不写客户群映射 last_error、失败不重试只留痕）。
+        # 管理群的**告警**一条没动：发送失败 / 播报抛错 / 没有目标群放弃，
+        # 仍然走 notify_admin 与 _alert_admin。
         # 全员播报（broadcast_all）与滞留提醒（broadcast_internal_only）照旧发内部群。
 
         if not targets:
@@ -201,7 +210,15 @@ class BroadcastSvc:
                 "broadcast: %s 没有可播报的目标群（映射缺失或未启用）",
                 project.project_id,
             )
-            return {"sent": 0, "skipped": 0, "failed": 0, "no_targets": True}
+            # 没有客户群映射：告警与留痕照旧（上层按 no_targets 重试/放弃），
+            # 管理群副本照发（开关打开时）。
+            admin_copied = await self._send_admin_copies(
+                project, trigger=trigger, customer_chats=[],
+            )
+            return {
+                "sent": 0, "skipped": 0, "failed": 0, "no_targets": True,
+                "admin_copied": admin_copied,
+            }
 
         # 播报**之前**记下这些群是否已经收到过「已上架」通报：
         # 只有「第一次收到已上架通报」的群才算「状态变成已上架」。
@@ -261,6 +278,13 @@ class BroadcastSvc:
                     proj_mapping.last_error = f"❌ 无法发送: {self._last_send_error}"
                     await asyncio.to_thread(self.store.save_mapping_snapshot, proj_mapping)
 
+        # 管理群副本（开关打开才发）：在客户群之后、播报去重登记之外单独发，
+        # 不计入 sent/failed，不影响上面的任何判定。
+        admin_copied = await self._send_admin_copies(
+            project, trigger=trigger,
+            customer_chats=[str(chat_id) for chat_id, _ in targets],
+        )
+
         if sent > 0:
             # 登记「本进程已成功播报过这条变化」：refresher 的 first_refresh 用它
             # 跳过已经播过的变化（重启后第一次刷新把新建项目再播一遍的那类双播）。
@@ -291,7 +315,41 @@ class BroadcastSvc:
         return {
             "sent": sent, "skipped": 0, "failed": failed,
             "sent_chats": sent_customer_chats,
+            "admin_copied": admin_copied,
         }
+
+    async def _send_admin_copies(
+        self,
+        project: Project,
+        *,
+        trigger: BroadcastTrigger,
+        customer_chats: list[str],
+    ) -> int:
+        """状态变更播报的管理群副本（开关打开才发）。返回成功条数。
+
+        发送与去重逻辑在 ``src/bot/admin_status_copy.py``（与 status_broadcast 那条
+        路径共用）：不进 sent_customer_chats、不写客户群映射 last_error、不计入
+        failed、不重试、一次变化恰好一条。
+        """
+        if not admin_copy.is_enabled(svc=self):
+            return 0
+        text = render_broadcast(
+            project,
+            Mapping(project_id=project.project_id, chat_id=""),
+            datetime.now(timezone.utc),
+            self._exceeded_threshold(project),
+            trigger=trigger,
+        )
+        return await send_admin_copies(
+            bot_service=self.bot_service,
+            store=self.store,
+            admin_chats=self.admin_broadcast_chats,
+            customer_chats=customer_chats,
+            project_id=project.project_id,
+            status=project.status,
+            status_code=project.status.value if project.status else "UNKNOWN",
+            text=text,
+        )
 
     def _already_published(self, project_id: str, chat_id: str | int) -> bool:
         """该群此前是否已经成功收到过该项目的「已上架」通报。"""
