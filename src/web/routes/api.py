@@ -7,6 +7,7 @@ import re
 from datetime import datetime, timezone
 from typing import Optional
 from urllib.parse import unquote
+from uuid import uuid4
 
 from fastapi import APIRouter, File, Form, HTTPException, Query, Request, UploadFile
 from fastapi.responses import JSONResponse
@@ -14,9 +15,12 @@ from pydantic import BaseModel
 
 from src.models.project import Mapping as MappingModel
 from src.models.status import normalize as normalize_status
+from src.sheets.parser import HASH_CANDIDATES
 from src.sheets.repo import WriteVerificationError
 from src.web.artifact_links import describe_expiry
 from src.web.cache import LOCKED_RECOGNIZED_AS, SECRET_RECOGNIZED_AS
+from src.web.filters import STATUS_DISPLAY
+from src.web.mapping_cache import load_mappings, refresh_mappings
 from src.web.rename import RenameConflict, RenameError, rename_project
 from src.web.vps_info import describe_access
 
@@ -25,6 +29,24 @@ log = logging.getLogger(__name__)
 _CHAT_ID_RE = re.compile(r"^-?\d+$")
 
 router = APIRouter(prefix="/api")
+
+
+def _status_label(status) -> str:
+    """状态显示名 —— 与 Jinja 的 ``status_badge`` 过滤器同一套映射。
+
+    总览页动态新增 / 更新的行必须和服务端渲染出来的行长得一样（中文名、同一套 modifier），
+    所以显示名由服务端给，前端不再自己拼英文原码。
+    """
+    if status is not None and status in STATUS_DISPLAY:
+        return STATUS_DISPLAY[status][1]
+    return status.value if status is not None else "未知"
+
+
+def _status_modifier(status) -> str:
+    """徽章 modifier（``status-badge--xxx``），未知状态走 unknown，与过滤器一致。"""
+    if status is not None and status in STATUS_DISPLAY:
+        return STATUS_DISPLAY[status][0]
+    return "unknown"
 
 
 class RefreshBody(BaseModel):
@@ -86,7 +108,7 @@ def _unique_groups(mappings: list) -> list[dict]:
 
 
 @router.get("/projects")
-async def get_projects(request: Request):
+async def get_projects(request: Request, include_deleted: bool = False):
     app = request.app
     cache = app.state.cache
 
@@ -96,8 +118,12 @@ async def get_projects(request: Request):
             detail="cold start failure: cache empty and no SQLite snapshot",
         )
 
-    summaries = cache.list_summaries() if cache else []
+    # 默认不含已删除项目；总览勾选「显示已删除」时前端带 include_deleted=1。
+    summaries = cache.list_summaries(include_deleted=include_deleted) if cache else []
     last = cache.last_refresh_at() if cache else None
+    # 「机器」列：整表批量取一次，不逐行查；只有编号/链接/有没有密码，**没有密码明文**。
+    from src.web.vps_project_machines import project_machine_map
+    project_machines = project_machine_map(getattr(app.state, "vps_machine_store", None))
     return {
         "last_refresh_at": last.isoformat() if last else None,
         "projects": [
@@ -106,17 +132,170 @@ async def get_projects(request: Request):
                 "project_name": s.project_name,
                 "package_name": s.package_name,
                 "status": s.status.value if s.status else None,
+                # 显示名与 modifier 一起给前端：动态新增的行和服务端渲染的行完全一致。
+                "status_label": _status_label(s.status),
+                "status_modifier": _status_modifier(s.status),
                 "dwell_seconds": s.dwell_seconds,
                 "payment_status": s.payment_status.value if s.payment_status else None,
                 "store_url": s.store_url,
                 "last_store_check_result": s.last_store_check_result,
                 "next_store_check_at": s.next_store_check_at.isoformat() if s.next_store_check_at else None,
                 "published_at": s.published_at.isoformat() if s.published_at else None,
+                # 未分配机器 = null；已分配只给编号/链接/有没有密码。
+                "machine": project_machines.get(s.project_id),
+                "deleted": s.deleted,
             }
             for s in summaries
         ],
         "error_count": cache.error_count() if cache else 0,
     }
+
+
+# ---------- 项目软删除 / 恢复 ----------
+# 只在库里打标记：Google 表格里的行不动，映射 / 提审任务 / 播报记录 / hash 缓存全部保留。
+# 删除与恢复都不发任何 Telegram 消息、不触发状态变更播报；只写审计。
+
+
+class DeleteProjectBody(BaseModel):
+    confirm_project_id: str
+
+
+def _audit_actor(request: Request) -> tuple[str, str | None]:
+    """审计里的操作人：有 review 会话就用会话身份，否则记 web（总览页本身没有登录）。"""
+    try:
+        from src.web.review_auth import SESSION_COOKIE, resolve_session
+
+        session = resolve_session(
+            request.app.state.store, request.cookies.get(SESSION_COOKIE)
+        )
+        if session is not None:
+            return session.actor, session.session_id[:8]
+    except Exception:  # noqa: BLE001 —— 审计不能因为取身份失败而丢
+        pass
+    return "web", None
+
+
+def _delete_warnings(request: Request, project_id: str) -> dict:
+    """删除前的额外提示（**只提示，不禁止**）：有在跑的提审任务 / 已绑机器。"""
+    store = request.app.state.store
+    in_flight: list[dict] = []
+    try:
+        from src.models.review import REVIEW_TASK_IN_FLIGHT_STATUSES
+
+        in_flight = [
+            {"task_id": t.task_id, "status": t.status}
+            for t in store.list_review_tasks(project_id)
+            if t.status in REVIEW_TASK_IN_FLIGHT_STATUSES
+        ]
+    except Exception:  # noqa: BLE001
+        in_flight = []
+    machines: list[str] = []
+    machine_store = getattr(request.app.state, "vps_machine_store", None)
+    if machine_store is not None:
+        try:
+            machines = [m["machine_id"] for m in machine_store.machines_of_project(project_id)]
+        except Exception:  # noqa: BLE001
+            machines = []
+    return {"in_flight_tasks": in_flight, "bound_machines": machines}
+
+
+@router.get("/projects/{project_id}/delete-info")
+async def get_project_delete_info(request: Request, project_id: str):
+    """删除确认框要用的信息：有没有在跑的任务 / 有没有绑机器（只提示，不拦）。"""
+    cache = request.app.state.cache
+    project = cache.get(project_id, include_deleted=True) if cache else None
+    if project is None:
+        raise HTTPException(status_code=404, detail=f"project {project_id} not found")
+    info = _delete_warnings(request, project_id)
+    info.update({
+        "project_id": project_id,
+        "project_name": project.project_name or "",
+        "already_deleted": cache.is_deleted(project_id),
+    })
+    return info
+
+
+@router.post("/projects/{project_id}/delete")
+async def delete_project(request: Request, project_id: str, body: DeleteProjectBody):
+    """软删除：必须输入完整项目编号二次确认；有任务 / 有机器只提示，不拦。"""
+    app = request.app
+    cache = app.state.cache
+    store = app.state.store
+    if cache is None:
+        raise HTTPException(status_code=503, detail="cache not initialized")
+    project = cache.get(project_id, include_deleted=True)
+    if project is None:
+        raise HTTPException(status_code=404, detail=f"project {project_id} not found")
+    if cache.is_deleted(project_id):
+        raise HTTPException(status_code=409, detail="项目已经是已删除状态")
+    if (body.confirm_project_id or "").strip() != project_id:
+        raise HTTPException(
+            status_code=400, detail="输入的项目编号与要删除的项目不一致，没有删除",
+        )
+
+    warnings = _delete_warnings(request, project_id)
+
+    # 已绑的机器自动解绑 —— 走机器表现有的解绑逻辑，不另写一套。
+    unbound: list[str] = []
+    machine_store = getattr(app.state, "vps_machine_store", None)
+    if machine_store is not None:
+        for machine in machine_store.machines_of_project(project_id):
+            machine_store.unbind(machine["machine_id"], project_id)
+            unbound.append(machine["machine_id"])
+
+    now = datetime.now(timezone.utc)
+    actor, actor_id = _audit_actor(request)
+    store.mark_project_deleted(project_id, now, actor, "overview")
+    cache.mark_deleted(project_id)
+    # 审计先落库：标记和解绑已经生效，不能因为后面任何一步出错而丢掉「谁删的」记录。
+    from src.models.review import ReviewAudit
+
+    store.append_review_audit(ReviewAudit(
+        str(uuid4()), f"project:{project_id}", actor, "project_deleted", now,
+        actor_id=actor_id, after="source=overview",
+    ))
+    # 待播队列里压着的变化直接丢掉（已删除项目不播报）。尽力而为：清不掉也只影响
+    # 「已删除项目还会不会播」，播报侧本身还会再拦一次已删除项目。
+    refresher = getattr(app.state, "refresher", None)
+    queue = getattr(refresher, "pending_changes", None) if refresher is not None else None
+    if queue is not None:
+        try:
+            queue.ack(project_id)
+        except Exception:  # noqa: BLE001
+            pass
+    return {
+        "ok": True,
+        "project_id": project_id,
+        "unbound_machines": unbound,
+        "warnings": warnings,
+    }
+
+
+@router.post("/projects/{project_id}/restore")
+async def restore_project(request: Request, project_id: str):
+    """恢复：摘掉已删除标记。机器不会自动绑回去（删除时已解绑），需要重新分配。"""
+    app = request.app
+    cache = app.state.cache
+    store = app.state.store
+    if cache is None:
+        raise HTTPException(status_code=503, detail="cache not initialized")
+    project = cache.get(project_id, include_deleted=True)
+    if project is None:
+        raise HTTPException(status_code=404, detail=f"project {project_id} not found")
+    if not cache.is_deleted(project_id):
+        raise HTTPException(status_code=409, detail="项目没有被删除")
+
+    now = datetime.now(timezone.utc)
+    actor, actor_id = _audit_actor(request)
+    store.unmark_project_deleted(project_id)
+    cache.unmark_deleted(project_id)
+    from src.models.review import ReviewAudit
+
+    store.append_review_audit(ReviewAudit(
+        str(uuid4()), f"project:{project_id}", actor, "project_restored", now,
+        actor_id=actor_id, after="source=overview",
+    ))
+    return {"ok": True, "project_id": project_id}
 
 
 @router.get("/projects/new-form-fields")
@@ -705,7 +884,23 @@ def _mask_if_secret(field, value):
 
 @router.get("/projects/{project_id}/fields/{field_id}/raw")
 async def get_field_raw(request: Request, project_id: str, field_id: str):
-    """按需返回敏感字段的原值。默认屏蔽，只有页面点了"显示/编辑"才调这个接口。"""
+    """按需返回敏感字段的原值。默认屏蔽，只有页面点了"显示/编辑"才调这个接口。
+
+    2026-12-08 收紧：这个接口过去没有应用层鉴权，任何能过 nginx Basic Auth 的人都能读到
+    整格凭据（分享链接里的 key + 访问密码）。现在要求提审工作台那套身份
+    （会话 cookie 或 `X-Review-API-Key`），并把每次读取写进审计。
+    """
+    from src.web.review_auth import SESSION_COOKIE, authenticate
+
+    identity = authenticate(
+        request.app.state.store,
+        getattr(request.app.state, "review_api_key", ""),
+        request.headers.get("x-review-api-key"),
+        request.cookies.get(SESSION_COOKIE),
+    )
+    if identity is None:
+        raise HTTPException(status_code=401, detail="review API authentication required")
+    actor, actor_id = identity
     app = request.app
     cache = app.state.cache
     if cache is None or cache.empty():
@@ -719,6 +914,17 @@ async def get_field_raw(request: Request, project_id: str, field_id: str):
         raise HTTPException(status_code=404, detail="field not in current snapshot")
     if field.recognized_as not in SECRET_RECOGNIZED_AS:
         raise HTTPException(status_code=400, detail="field is not a secret field")
+    from datetime import datetime, timezone
+    from uuid import uuid4
+
+    from src.models.review import ReviewAudit
+
+    app.state.store.append_review_audit(
+        ReviewAudit(
+            str(uuid4()), f"field:{project_id}", actor, "secret_field_revealed",
+            datetime.now(timezone.utc), actor_id=actor_id, after=field.recognized_as or "",
+        )
+    )
     return {"field_id": field_id, "name": field.name, "value": field.value}
 
 
@@ -768,6 +974,42 @@ async def get_field_vps_access(request: Request, project_id: str, field_id: str)
     if field.recognized_as != "vps_info":
         raise HTTPException(status_code=400, detail="field is not a vps_info field")
     return describe_access(field.value)
+
+
+def _is_hash_value_field(field) -> bool:
+    """是不是「hash值」列 —— 自动回写（src/bot/hash_backfill.py）与手工补录写的是同一格。
+
+    recognized_as 优先；冷启动从快照 hydrate 时这一列可能没有 recognized_as，
+    再按表头名兜底（候选与 HeaderDetector 用的 HASH_CANDIDATES 同一份）。
+    """
+    if field is None:
+        return False
+    if (getattr(field, "recognized_as", None) or "") == "hash_value":
+        return True
+    return (getattr(field, "name", None) or "").strip() in HASH_CANDIDATES
+
+
+def _audit_hash_manual_edit(
+    request: Request, project_id: str, sheet_name: str, row: int, col: int,
+    before: str, after: str,
+) -> bool:
+    """hash 值手工补录的审计：谁改的、改前改后（hash 不是密码，原样记）。
+
+    表格已经写成功了，审计写失败不拦这次保存，只记日志并把 ``audit_written=False`` 带回去。
+    """
+    try:
+        from src.models.review import ReviewAudit
+
+        actor, actor_id = _audit_actor(request)
+        request.app.state.store.append_review_audit(ReviewAudit(
+            str(uuid4()), f"project:{project_id}", actor, "hash_manual_edit",
+            datetime.now(timezone.utc), step_key=f"{sheet_name}!R{row}C{col}",
+            actor_id=actor_id, before=before, after=after,
+        ))
+        return True
+    except Exception:  # noqa: BLE001
+        log.exception("hash 手工补录审计写入失败 (project=%s)", project_id)
+        return False
 
 
 @router.put("/projects/{project_id}/fields/{field_id}")
@@ -831,6 +1073,15 @@ async def put_field(request: Request, project_id: str, field_id: str, body: Fiel
     # 更新 cache
     cache.update_field_value(project_id, spreadsheet_name, sheet_name, row, col, verified)
 
+    # 「hash值」列（手工补录 / 改错重填）单独记审计：谁改的、改前改后。
+    # 这一列不是 status，下面的播报分支只在 recognized_as == "status" 时才进，
+    # 所以手工保存不触发播报、不触发自动发投放信息、不动任何状态字段。
+    audit_written = True
+    if _is_hash_value_field(target_field):
+        audit_written = _audit_hash_manual_edit(
+            request, project_id, sheet_name, row, col, original_value, verified,
+        )
+
     # 若改的是状态列，记录到 status_history
     status_changed = False
     new_status_code = None
@@ -877,6 +1128,7 @@ async def put_field(request: Request, project_id: str, field_id: str, body: Fiel
         "status_changed": status_changed,
         "new_status_code": new_status_code.value if new_status_code else None,
         "broadcast_triggered": broadcast_triggered,
+        "audit_written": audit_written,
     }
 
 
@@ -924,6 +1176,10 @@ async def put_project_id(request: Request, project_id: str, body: RenameProjectB
     except Exception as e:  # noqa: BLE001
         log.exception("rename failed (%s -> %s)", project_id, body.new_project_id)
         raise HTTPException(status_code=502, detail=f"rename failed: {e}")
+    finally:
+        # 改号会级联写映射表；失败时已尝试回滚但回滚可能不完全，
+        # 所以无论成败都立刻回源换掉缓存——宁可保存慢一点，也不能让页面显示旧编号。
+        await refresh_mappings(app)
 
     return {
         "ok": True,
@@ -951,11 +1207,11 @@ def _sheet_write_error(e: Exception) -> HTTPException:
 
 @router.get("/mappings")
 async def get_mappings(request: Request):
-    """返回所有映射。同步 IO 走 asyncio.to_thread。"""
+    """返回所有映射。同步 IO 走 asyncio.to_thread（缓存层内部已 to_thread）。"""
     app = request.app
     mapping_repo = app.state.mapping_repo
     try:
-        items = await asyncio.to_thread(mapping_repo.load_all)
+        items = await load_mappings(app, mapping_repo, "load_all")
     except Exception as e:  # noqa: BLE001
         raise HTTPException(status_code=502, detail=f"mapping load failed: {e}")
     return {
@@ -1017,6 +1273,7 @@ async def post_mapping(request: Request, body: MappingCreateBody):
         await asyncio.to_thread(store.save_mapping_snapshot, mapping)
     except Exception as e:  # noqa: BLE001
         raise HTTPException(status_code=502, detail=f"write failed: {e}")
+    await refresh_mappings(app)  # 写完立刻回源：下一次打开页面要看到这条新映射，且不用等
     return {
         "project_id": mapping.project_id,
         "chat_id": mapping.chat_id,
@@ -1055,6 +1312,7 @@ async def put_mapping(request: Request, project_id: str, body: MappingUpdateBody
         await asyncio.to_thread(store.save_mapping_snapshot, updated)
     except Exception as e:  # noqa: BLE001
         raise HTTPException(status_code=502, detail=f"write failed: {e}")
+    await refresh_mappings(app)  # 写完立刻回源：下一次打开页面要看到改后的值，且不用等
     return {
         "project_id": updated.project_id,
         "chat_id": updated.chat_id,
@@ -1082,6 +1340,7 @@ async def delete_mapping(request: Request, project_id: str):
     existing = next((m for m in existing_list if m.project_id == project_id), None)
     if existing is not None:
         await asyncio.to_thread(store.save_mapping_snapshot, existing)
+    await refresh_mappings(app)  # 写完立刻回源：下一次打开页面要看到这条已停用，且不用等
     return {
         "project_id": project_id,
         "enabled": False,
@@ -1154,7 +1413,7 @@ async def get_groups(request: Request):
     app = request.app
     mapping_repo = app.state.mapping_repo
     try:
-        mappings = await asyncio.to_thread(mapping_repo.load_all)
+        mappings = await load_mappings(app, mapping_repo, "load_all")
     except Exception as e:  # noqa: BLE001
         log.exception("mapping load failed for /api/groups")
         raise HTTPException(status_code=502, detail=f"mapping load failed: {e}")
@@ -1331,6 +1590,7 @@ async def post_groups_manage(request: Request, body: NewGroupBody):
     except Exception as e:  # noqa: BLE001
         log.exception("create_group failed (chat_id=%s)", chat_id)
         raise _sheet_write_error(e)
+    await refresh_mappings(app)  # 写完立刻回源
     return {"chat_id": chat_id, "project_id": project_id, "note": body.note.strip(), "enabled": body.enabled}
 
 
@@ -1351,6 +1611,7 @@ async def put_groups_manage(request: Request, chat_id: str, body: UpdateGroupBod
     except Exception as e:  # noqa: BLE001
         log.exception("update_group failed (chat_id=%s)", chat_id)
         raise _sheet_write_error(e)
+    await refresh_mappings(app)  # 写完立刻回源
     return {"chat_id": chat_id, "note": body.note.strip(), "enabled": body.enabled}
 
 
@@ -1366,6 +1627,7 @@ async def delete_groups_manage(request: Request, chat_id: str):
     except Exception as e:  # noqa: BLE001
         log.exception("disable_group failed (chat_id=%s)", chat_id)
         raise _sheet_write_error(e)
+    await refresh_mappings(app)  # 写完立刻回源
     return {"chat_id": chat_id, "deleted": True}
 
 
@@ -1388,6 +1650,7 @@ async def put_groups_manage_projects(request: Request, chat_id: str, body: Updat
     except Exception as e:  # noqa: BLE001
         log.exception("set_group_projects failed (chat_id=%s)", chat_id)
         raise _sheet_write_error(e)
+    await refresh_mappings(app)  # 写完立刻回源
     return {"chat_id": chat_id, "project_ids": body.project_ids}
 
 
@@ -1537,6 +1800,9 @@ async def post_project(request: Request, body: NewProjectBody):
         except Exception as e:  # noqa: BLE001
             log.exception("mapping upsert failed for new project %s", pid)
             # sheet 已经写了,mapping 失败不回滚(让用户手动修复)
+        finally:
+            # 无论成功失败都立刻回源：失败时可能只写了一半，缓存里的旧映射不能继续用。
+            await refresh_mappings(app)
 
     # 4. 刷新 cache(整张 sheet 重读,确保一致)
     try:
@@ -1545,6 +1811,44 @@ async def post_project(request: Request, body: NewProjectBody):
     except Exception as e:  # noqa: BLE001
         log.exception("cache refresh failed after new project %s", pid)
         # cache 暂留旧数据,但 sheet 已成功,下次 refresh 会同步
+
+    # 4.5 新建项目即播报(2026-12-09 线上事故:新建项目本身不播报,只能等下一次
+    #     refresh 的 diff;如果那次正好是重启后的第一次 refresh,变化会被永久吞掉)。
+    #     这里直接把新项目塞进待播队列并立刻播,不再依赖下一次 refresh。
+    broadcast_svc = getattr(app.state, "broadcast_svc", None)
+    refresher = getattr(app.state, "refresher", None)
+    if body.mapping is not None and broadcast_svc is not None and refresher is not None:
+        new_p = cache.get(pid)
+        if new_p is not None:
+            try:
+                # note_status_change 会同步 refresher 的快照,避免下次 refresh 再播一遍
+                refresher.note_status_change(new_p)
+                await broadcast_svc.broadcast_pending_changes(refresher)
+            except Exception:  # noqa: BLE001
+                log.exception("broadcast after project create failed (project=%s)", pid)
+
+            # 2026-12-10（TTR-6546 / TTR-0677 双播）：新建项目不写 project_state，
+            # 而重启后的第一次 refresh 用库里的 project_state 当旧状态 —— 库里没有这行
+            # 就被判成「变化」再播一遍。这里在**真的播出去之后**补写一行；
+            # 播报之前就写的话，进程若在发送前挂掉，这条变化会被永久吞掉。
+            try:
+                from src.web import broadcast_dedup
+
+                if broadcast_dedup.already_sent(pid, new_p.status):
+                    _store = getattr(app.state, "store", None)
+                    if (
+                        _store is not None
+                        and new_p.status is not None
+                        and new_p.status_changed_at is not None
+                    ):
+                        await asyncio.to_thread(
+                            _store.upsert_project_state,
+                            new_p.project_id,
+                            new_p.status.value,
+                            new_p.status_changed_at,
+                        )
+            except Exception:  # noqa: BLE001
+                log.exception("project_state upsert failed after create (project=%s)", pid)
 
     # 5. 写对账表(可选:如果配了 reconciliation sheet 且传了 amount)
     #    对账表失败不阻塞项目创建,只记日志
