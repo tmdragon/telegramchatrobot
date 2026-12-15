@@ -7,6 +7,7 @@ from fastapi.responses import HTMLResponse, RedirectResponse
 
 from src.web.review_auth import (
     SESSION_COOKIE,
+    SESSION_TTL,
     LoginRateLimiter,
     authenticate,
     create_session,
@@ -104,6 +105,9 @@ async def review_login(request: Request):
     response.set_cookie(
         SESSION_COOKIE,
         session.session_id,
+        # cookie 存活时间跟库里会话的过期时间对齐（SESSION_TTL），否则浏览器会比服务端先丢 cookie，
+        # 表现为「明明刚登录过却又 401」。
+        max_age=int(SESSION_TTL.total_seconds()),
         httponly=True,
         samesite="strict",
         secure=request.url.scheme == "https",

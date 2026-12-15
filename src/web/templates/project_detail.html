@@ -34,6 +34,8 @@
         {% endfor %}
       </select>
       <button type="button" id="vps-bind-save">保存</button>
+      {# 未登录/会话过期时由下面的登录态探测显示（hidden 由 JS 摘掉），href 的 next 由 JS 填当前页路径 #}
+      <a id="vps-bind-login" href="/review/login" hidden>去登录</a>
       <a href="/vps">去 VPS 管理</a>
     </div>
     <div id="vps-bind-message" role="status" aria-live="polite"></div>
@@ -335,9 +337,39 @@
     const select = document.getElementById('vps-bind-select');
     const save = document.getElementById('vps-bind-save');
     const box = document.getElementById('vps-bind-message');
+    const loginLink = document.getElementById('vps-bind-login');
     if (!select || !save) return;
     const projectId = select.dataset.projectId;
     const initial = select.value;
+    // 登录页的 next 只接受站内相对路径（不能是 //host 那种开放跳转），所以给 pathname + search。
+    const loginUrl = '/review/login?next=' + encodeURIComponent(window.location.pathname + window.location.search);
+    let leaving = false;  // 已经要跳登录页了，finally 里别再把按钮恢复成可点
+    function detailText(data, fallback) {
+      // detail 可能是字符串，也可能是 {message, conflicts, hint} 这种对象（409 就是）。
+      const detail = data && data.detail;
+      if (!detail) return fallback;
+      if (typeof detail === 'string') return detail;
+      return detail.message || fallback;
+    }
+    function goLogin(text) {
+      // 401 不能只写一行字：反代开着 Basic Auth，那行提示容易被弹窗盖住。
+      // 直接把人送去登录页，登录完 next 会带回本页。
+      leaving = true;
+      box.textContent = text;
+      window.location.href = loginUrl;
+    }
+    function markLoggedOut() {
+      save.disabled = true;
+      save.title = '需要先登录才能保存';
+      // 文案避开表格那格的过期徽章用词（tests/unit/test_vps_info_redaction.py 断言未绑机器的页面
+      // 里没有它），这里统一说「已失效」。
+      box.textContent = '提审会话未登录或已失效：保存已置灰，登录后回到本页即可继续。';
+      if (loginLink) { loginLink.href = loginUrl; loginLink.hidden = false; }
+    }
+    // 加载时探测登录态：只读接口（不写库、不发消息）。探测本身失败（网络/5xx）就当已登录，不动按钮。
+    fetch('/api/vps/projects/' + encodeURIComponent(projectId) + '/machines')
+      .then((response) => { if (response.status === 401) markLoggedOut(); })
+      .catch(() => {});
     // 选机器时同步显示这台机器的客户来源分布（只提示，不拦绑定）。
     const hintRoot = document.getElementById('vps-src-hints');
     function syncSourceHint() {
@@ -354,10 +386,16 @@
       box.textContent = '';
       try {
         if (initial && initial !== target) {
-          await fetch('/api/vps/machines/' + encodeURIComponent(initial) + '/unbind', {
+          const unbind = await fetch('/api/vps/machines/' + encodeURIComponent(initial) + '/unbind', {
             method: 'POST', headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ project_id: projectId }),
           });
+          if (!unbind.ok) {
+            // 解绑失败必须中止：继续发 bind 会因为项目还绑在旧机器上拿到 409，误导人。
+            if (unbind.status === 401) { goLogin('解绑失败：需要先登录，正在跳转到登录页…'); return; }
+            const data = await unbind.json().catch(() => ({}));
+            throw new Error(detailText(data, '解绑失败（HTTP ' + unbind.status + '），已中止，绑定关系没有改动。'));
+          }
         }
         if (target && target !== initial) {
           const response = await fetch('/api/vps/machines/' + encodeURIComponent(target) + '/bind', {
@@ -365,18 +403,17 @@
             body: JSON.stringify({ project_id: projectId }),
           });
           if (!response.ok) {
-            const data = await response.json();
-            throw new Error(data.detail || '绑定失败');
+            if (response.status === 401) { goLogin('保存失败：需要先登录，正在跳转到登录页…'); return; }
+            const data = await response.json().catch(() => ({}));
+            throw new Error(detailText(data, '绑定失败'));
           }
         }
         box.textContent = target ? ('已绑定 ' + target + '。') : '已解绑。';
         setTimeout(() => window.location.reload(), 600);
       } catch (e) {
-        box.textContent = String(e.message).indexOf('authentication') >= 0
-          ? '需要先登录：请到「提审工作台」登录后再绑定。'
-          : e.message;
+        box.textContent = e.message;
       } finally {
-        save.disabled = false;
+        if (!leaving) save.disabled = false;
       }
     });
   })();

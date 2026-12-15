@@ -2124,6 +2124,8 @@ a.chip:hover {
   border: 1px solid var(--c-primary-press); border-radius: var(--r-md); cursor: pointer;
 }
 .vps-bind__row button:hover { background: var(--c-primary-press); }
+/* 未登录/会话过期时「保存」置灰（见 project_detail.html 的登录态探测）；请求进行中同样置灰 */
+.vps-bind__row button:disabled { opacity: .5; filter: grayscale(1); cursor: not-allowed; }
 #vps-bind-message:not(:empty) { margin-top: var(--s-2); font-size: var(--fs-13); color: var(--c-body); }
 
 /* 关联项目：每项目一个 chip（占用=琥珀，空闲=绿），行内编辑面板 */

@@ -14,7 +14,10 @@ from src.models.review import ReviewSession
 from src.store.db import Store
 
 SESSION_COOKIE = "review_session"
-SESSION_TTL = timedelta(hours=8)
+# 会话有效期：8 小时会让每天至少中断一次（往往是点「保存」才发现要重新登录）。
+# 改成 24 小时；登录时下发的 cookie max_age 用同一个值（见 src/web/routes/review_pages.py）。
+# 鉴权方式、权限与 API key 逻辑都不变。
+SESSION_TTL = timedelta(hours=24)
 API_KEY_ACTOR = "api-key"
 DEFAULT_ACTOR = "web"
 
