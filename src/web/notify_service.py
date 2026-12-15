@@ -23,8 +23,10 @@ from fastapi import HTTPException
 
 from src.bot.notify_templates import render_notify_message
 from src.web.notify_alerts import alert_ad_conflict
-from src.web.notify_delivery import deliver
+from src.web.notify_delivery import alert_delivery_problem, deliver
+from src.web.notify_package_check import guard_package_name
 from src.web.notify_resolve import resolve_chat_ids, resolve_project
+from src.web.notify_status import mark_client_review
 
 log = logging.getLogger(__name__)
 
@@ -66,7 +68,7 @@ async def dispatch_notify(app, body) -> dict:
     if not apk_url:
         raise HTTPException(status_code=400, detail="apk_url is required")
     # 对外契约：项目编号是唯一标识，必填。
-    # 包名 / AD 信息不需要对方传 —— 后台按编号查到项目后自己取。
+    # 包名（对方打出来的）用于一致性校验，AD 信息不需要对方传 —— 后台按编号查到项目后自己取。
     if not (body.project_id or "").strip():
         raise HTTPException(status_code=400, detail="project_id is required")
 
@@ -74,9 +76,19 @@ async def dispatch_notify(app, body) -> dict:
     project = result.project
     assert project is not None  # found 为 True 时一定有 project
 
+    key = dedup_key(body.model_dump(), project.project_id)
+
+    # 包名校验：对方打出来的包名 vs 项目登记的包名。不一致 → 不发客户群、不写
+    # 「对方验收中」，只告警管理员群 + 留日志，接口仍回 200（见 notify_package_check）。
+    outcome = await guard_package_name(
+        app, project=project, body=body, apk_url=apk_url,
+        dedup_key=key, matched_by=result.mode,
+    )
+    if outcome.blocked is not None:
+        return outcome.blocked
+
     chat_ids = await resolve_chat_ids(app, project)
 
-    key = dedup_key(body.model_dump(), project.project_id)
     notify_log = getattr(app.state, "notify_log", None)
     window = int(getattr(app.state, "notify_dedup_window_seconds", 600))
     if notify_log is not None:
@@ -87,6 +99,7 @@ async def dispatch_notify(app, body) -> dict:
             return {
                 "ok": True,
                 "deduped": True,
+                "package_check": outcome.check.status,
                 "project_id": project.project_id,
                 "matched_by": result.mode,
                 "chat_ids": chat_ids,
@@ -141,6 +154,16 @@ async def dispatch_notify(app, body) -> dict:
     failed = delivery["failed"]
     errors = delivery["errors"]
 
+    if failed or delivery.get("degraded"):
+        try:
+            await alert_delivery_problem(
+                app, project_id=project.project_id, dedup_key=key,
+                sent=sent, failed=failed, errors=errors,
+                degraded=delivery.get("degraded") or [],
+            )
+        except Exception:  # noqa: BLE001 —— 告警失败不能盖掉主流程结果
+            log.exception("notify delivery alert failed")
+
     if failed:
         raise HTTPException(
             status_code=502,
@@ -152,14 +175,20 @@ async def dispatch_notify(app, body) -> dict:
             },
         )
 
+    # 消息已经发到客户群了 → 把项目状态改成「对方验收中」。多群也只改一次；
+    # 写失败只记日志 + 告警管理员群，绝不影响这次通知的结果。
+    status_updated = await mark_client_review(app, project.project_id)
+
     return {
         "ok": True,
         "deduped": False,
+        "package_check": outcome.check.status,
         "project_id": project.project_id,
         "project_name": project.project_name,
         "matched_by": result.mode,
         "chat_ids": chat_ids,
         "sent": sent,
         "failed": failed,
+        "status_updated": status_updated,
         "message_preview": text,
     }

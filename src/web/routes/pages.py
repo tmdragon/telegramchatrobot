@@ -11,6 +11,7 @@ from fastapi.responses import HTMLResponse
 
 from src.models.project import Field, Project, SheetView
 from src.bot import templates as bot_templates
+from src.web.mapping_cache import load_mappings
 
 router = APIRouter()
 
@@ -107,7 +108,8 @@ async def overview(request: Request):
 
     summaries: list[Any] = []
     if cache is not None and not cache.empty():
-        summaries = cache.list_summaries()
+        # 已删除的行也渲染出来（默认由前端隐藏），勾选「显示已删除」就能看到并恢复。
+        summaries = cache.list_summaries(include_deleted=True)
     else:
         # 冷启动：从 Store hydrate
         if cache is None:
@@ -117,7 +119,12 @@ async def overview(request: Request):
         projects = _hydrate_from_store(store, cfg)
         if projects:
             cache.replace(projects)
-            summaries = cache.list_summaries()
+            # 软删除标记以库为准，冷启动也不能把已删除项目放回来。
+            try:
+                cache.set_deleted(store.list_deleted_project_ids())
+            except Exception:  # noqa: BLE001
+                pass
+            summaries = cache.list_summaries(include_deleted=True)
 
     last_refresh = cache.last_refresh_at() if cache else None
     from src.bot import templates as bot_templates
@@ -131,16 +138,43 @@ async def overview(request: Request):
     )
     error_banner_visible = empty_state  # cache 空 → 视为拉取失败
 
+    # 「机器」列：整表批量取一次（机器表 + 绑定表各一遍），不逐行查。
+    # 返回值不含密码明文——点「打开 VPS」时才按机器编号去取并写审计。
+    from src.web.vps_project_machines import project_machine_map
+    project_machines = project_machine_map(getattr(app.state, "vps_machine_store", None))
+
     return templates.TemplateResponse(
         request=request,
         name="overview.html",
         context={
             "page_name": "overview",
             "summaries": summaries,
+            "project_machines": project_machines,
+            "active_count": sum(1 for s in summaries if not getattr(s, "deleted", False)),
+            "deleted_count": sum(1 for s in summaries if getattr(s, "deleted", False)),
             "last_refresh_at": last_refresh.isoformat() if last_refresh else None,
             "last_refresh_human": last_refresh_human,
             "errors": ["无法连接 Google Sheets，检查凭证"] if error_banner_visible else [],
         },
+    )
+
+
+@router.get("/shell", response_class=HTMLResponse)
+async def shell_page(request: Request):
+    """内部页签外壳。
+
+    左侧菜单点开的页面都在这里的 iframe 里开成页签：切页签不丢页面状态
+    （填了一半的表单 / 滚动位置 / 筛选排序），已开的页签存在浏览器 localStorage，
+    F5 之后照样恢复。页面地址本身照旧可以直接打开（行为不变），只是从页面里
+    点左侧菜单会进到这里。
+
+    状态栏由 shell-status.js 接管，只作用于当前页签。
+    """
+    templates = request.app.state.templates
+    return templates.TemplateResponse(
+        request=request,
+        name="shell.html",
+        context={"page_name": "shell", "last_refresh_at": None, "errors": []},
     )
 
 
@@ -174,6 +208,44 @@ async def project_detail(request: Request, project_id: str):
     store = app.state.store
     gp_hash = store.get_gp_packer_hash(project_id) if store else None
 
+    # VPS 机器：机器表是唯一来源，详情页只做「选哪台」的绑定。
+    machine_store = getattr(app.state, "vps_machine_store", None)
+    vps_machines = []
+    bound_machine_ids: list[str] = []
+    bound_machines: list[dict] = []
+    if machine_store is not None:
+        from src.web.customer_source import distribution
+        from src.web.vps_expiry import expiry_state
+        from src.web.vps_share_link import PROVIDER_LABELS
+
+        def _label(m: dict) -> str:
+            text = f"{m['machine_id']} · {PROVIDER_LABELS.get(m['provider'], m['provider'])}"
+            return f"{text} · {m['external_no']}" if m["external_no"] else text
+
+        bindings = machine_store.all_bindings()
+        for m in machine_store.list_machines():
+            vps_machines.append({
+                "machine_id": m["machine_id"],
+                "label": _label(m),
+                # 客户来源分布：只提示，不拦绑定。
+                "source_dist": distribution(bindings.get(m["machine_id"], [])),
+            })
+        # 每次请求都现查绑定（SQLite，无缓存）——表格里那一格只读、不再作为呈现依据。
+        for m in machine_store.machines_of_project(project_id):
+            bound_machine_ids.append(m["machine_id"])
+            bound_machines.append({
+                "machine_id": m["machine_id"],
+                "label": _label(m),
+                "provider_label": PROVIDER_LABELS.get(m["provider"], m["provider"]),
+                "external_no": m["external_no"] or "",
+                # 链接按约定直接显示（默认口径）；密码只给「有没有」，明文要点显示才取。
+                "share_url": m["share_url"],
+                "has_password": bool(m["password"]),
+                "expires_at": m.get("expires_at"),
+                "expiry": expiry_state(m.get("expires_at")),
+                "source_dist": distribution(bindings.get(m["machine_id"], [])),
+            })
+
     return templates.TemplateResponse(
         request=request, name="project_detail.html",
         context={
@@ -183,6 +255,9 @@ async def project_detail(request: Request, project_id: str):
             "last_refresh_at": last.isoformat() if last else None,
             "last_refresh_human": last_human,
             "gp_hash": gp_hash,
+            "vps_machines": vps_machines,
+            "bound_machine_ids": bound_machine_ids,
+            "bound_machines": bound_machines,
             "errors": [],
         },
     )
@@ -195,9 +270,9 @@ async def mappings(request: Request):
     templates = app.state.templates
     cache = app.state.cache
 
-    # mapping_repo.load_all 是同步 gspread → to_thread
+    # mapping_repo.load_all 是同步 gspread → to_thread（缓存层内部已经 to_thread 了）
     try:
-        mappings_list = await asyncio.to_thread(mapping_repo.load_all)
+        mappings_list = await load_mappings(app, mapping_repo, "load_all")
     except Exception as e:  # noqa: BLE001
         return templates.TemplateResponse(
             request=request, name="mappings.html",
@@ -233,7 +308,7 @@ async def groups_page(request: Request):
     cache = app.state.cache
 
     try:
-        groups_list = await asyncio.to_thread(mapping_repo.load_all_grouped)
+        groups_list = await load_mappings(app, mapping_repo, "load_all_grouped")
     except Exception as e:  # noqa: BLE001
         return templates.TemplateResponse(
             request=request, name="groups.html",

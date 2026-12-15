@@ -41,11 +41,15 @@ async def _refresh(refresher, projects: list[Project]) -> dict:
 
 
 @pytest.mark.asyncio
-async def test_first_refresh_returns_no_changes():
-    """首次 refresh：填 cache，但不返回 changes（避免启动后立刻全员播报）。"""
+async def test_first_refresh_on_cold_start_returns_no_changes():
+    """冷启动（库里一条 project_state 都没有）：第一次 refresh 只建基线，不算变化。
+
+    否则全新部署会把全部项目当成"新项目"播一遍。
+    """
     sheet_repo = MagicMock()
     mapping_repo = MagicMock()
     store = MagicMock()
+    store.get_project_state = MagicMock(return_value=None)   # 冷启动：库里什么都没有
     cfg = MagicMock()
     cfg.spreadsheets = [MagicMock(id="ss1", name="项目主表")]
     cache = ProjectCache()
@@ -57,6 +61,37 @@ async def test_first_refresh_returns_no_changes():
     # cache 应已填
     assert cache.get("PRJ-001") is not None
     assert cache.get("PRJ-002") is not None
+
+
+@pytest.mark.asyncio
+async def test_first_refresh_detects_changes_against_persisted_state(tmp_path):
+    """重启后的第一次 refresh 也要检出变化（2026-12-09 线上事故）。
+
+    判据是库里持久化的 project_state：状态码变了、或库里根本没有这条记录（新项目）
+    都算变化；状态码没变的不算。
+    """
+    store = _real_store(tmp_path)
+    old_time = datetime(2026, 9, 18, 9, 0, tzinfo=timezone.utc)
+    store.upsert_project_state("PRJ-001", StatusCode.MAKING.value, old_time)   # 没变
+    store.upsert_project_state("PRJ-002", StatusCode.MAKING.value, old_time)   # 变了
+
+    sheet_repo = MagicMock()
+    mapping_repo = MagicMock()
+    cfg = MagicMock()
+    cfg.spreadsheets = [MagicMock(id="ss1", name="项目主表")]
+    cache = ProjectCache()
+    refresher = _make_refresher(sheet_repo, mapping_repo, store, cfg, cache)
+
+    result = await _refresh(refresher, [
+        _make_project("PRJ-001", status=StatusCode.MAKING),          # 与库里一致 → 不算
+        _make_project("PRJ-002", status=StatusCode.CLIENT_REVIEW),   # 与库里不同 → 算
+        _make_project("PRJ-003", status=StatusCode.ORDERED),         # 库里没有 → 算（新项目）
+    ])
+
+    assert result["is_first_refresh"] is True
+    changed = {p.project_id for p in result["changes"]}
+    assert changed == {"PRJ-002", "PRJ-003"}
+    assert len(refresher.pending_changes) == 2     # 都进了待播队列
 
 
 @pytest.mark.asyncio

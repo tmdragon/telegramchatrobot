@@ -12,7 +12,12 @@ function _isAutoOn() {
 function _pageUrl() {
   const page = document.body.dataset.page || "overview";
   switch (page) {
-    case "overview": return "/api/projects";
+    // overview 的数据刷新由 overview-live.js 的 30s 轮询独家负责（它做行级 diff 更新 DOM，
+    // 并自己 emit refresh:done）。这里再每 60s 拉一次同一个 /api/projects 是纯重复：
+    // 白多传一份 ~87KB JSON，而它 dispatch 的 refresh:start / refresh:done /
+    // cgr:data-refreshed 目前没有任何监听者（grep 过：只有 dispatch 方）。
+    // 所以 overview 不再起轮询；手动刷新按钮（manual:refresh）照常工作。
+    case "overview": return null;
     case "detail":   return `/api/projects/${encodeURIComponent(document.querySelector("[data-project-id]")?.dataset.projectId || "")}`;
     case "mappings": return "/api/mappings";
     default:         return null;
@@ -85,10 +90,13 @@ function _setOverlayText(o, text) {
 
 export function start({ intervalMs = 60_000 } = {}) {
   let timer = null;
+  // 外壳（/shell）里的后台页签：外壳会派 cgr:tab-active {active:false}，此时停表，
+  // 不然会出现「多个页签同时在后台轮询」。独立打开的页面永远是 true。
+  let tabActive = true;
 
   function _restart() {
     if (timer) { clearInterval(timer); timer = null; }
-    if (!_isAutoOn() || document.hidden) return;
+    if (!_isAutoOn() || document.hidden || !tabActive) return;
     timer = setInterval(_tick, intervalMs);
   }
 
@@ -98,6 +106,18 @@ export function start({ intervalMs = 60_000 } = {}) {
   });
   bus.addEventListener("auto-refresh:toggle", _restart);
   bus.addEventListener("manual:refresh", _manualRefresh);
+
+  // 外壳：切走 → 停表；切回来 → 只重启计时、**不立刻刷**（要新数据请点「手动刷新」）。
+  document.addEventListener("cgr:tab-active", (ev) => {
+    tabActive = ev.detail?.active !== false;
+    _restart();
+  });
+  // 外壳顶部状态栏的「手动刷新」：只作用于当前页签那个 iframe。
+  document.addEventListener("cgr:shell-manual-refresh", () => {
+    if (tabActive) _manualRefresh();
+  });
+  // 外壳顶部状态栏的「自动刷新」开关：外壳已经写了 localStorage，这里只需重起/停表。
+  document.addEventListener("cgr:shell-auto-refresh", _restart);
 
   _restart();
 }

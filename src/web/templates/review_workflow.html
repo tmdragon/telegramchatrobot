@@ -2,13 +2,104 @@
 {% block title %}提审工作台 — checkGPRobot{% endblock %}
 {% block content %}
 <main class="page page--review">
-  <header><h1>提审工作台</h1><p>VPS 由项目表提供；提审准备任务创建后交由人工处理。</p></header>
-  <section>
+  <header><h1>提审工作台</h1><p>VPS 由项目表提供；提审准备任务创建后由后台 worker 自动领取并按步骤执行，只有 Play Console 上传与提交审核需要人工。</p></header>
+
+  <!-- 第一屏：建任务 + 任务进度。信息表（VPS 配置 / 产物链接）留在下面，不用先翻一屏表格。 -->
+  <section class="review-section review-section--primary">
+    <h2>启动提审准备任务</h2>
+    <!-- 提示放在表单正上方：结果提示必须紧挨着提交按钮。 -->
+    <div id="review-message" role="status" aria-live="polite"></div>
+    <form id="task-form" action="/api/review/tasks" method="post">
+      <div class="project-picker" data-project-picker>
+        <div class="project-picker__head">
+          <label class="project-picker__label" for="task-project-search">项目</label>
+          <span class="project-picker__status" data-picker-status></span>
+        </div>
+        <div class="project-picker__control">
+          <input type="search" id="task-project-search" class="project-picker__search" placeholder="输入编号 / 名称 / 包名，如 KL-1090、rummy、com.gnvg" autocomplete="off" spellcheck="false" aria-controls="task-project-list" aria-expanded="false" aria-autocomplete="list">
+          <ul id="task-project-list" class="project-picker__list" role="listbox" aria-label="匹配的项目"></ul>
+        </div>
+        <select name="project_id" id="task-project" class="project-picker__native" required>{% for project in projects %}<option value="{{ project.project_id }}" data-name="{{ project.project_name or '' }}" data-package="{{ project.package_name or '' }}">{{ project.project_id }} — {{ project.project_name or '' }}</option>{% endfor %}</select>
+      </div>
+      <input type="hidden" name="source" value="web">
+      <button type="submit" id="task-submit">创建任务</button>
+    </form>
+    <!-- 选完项目就查这个项目绑没绑机器：没机器不让建任务（没机器任务必然失败）。 -->
+    <div id="task-machine-panel" class="machine-panel" data-machine-panel hidden>
+      <div class="machine-panel__head">
+        <span class="machine-panel__title">机器</span>
+        <span class="machine-panel__state" data-machine-state></span>
+        <button type="button" class="machine-panel__refresh" data-machine-refresh>重新检查</button>
+      </div>
+      <div class="machine-panel__body" data-machine-body></div>
+    </div>
+    <p>创建只记录任务；任务建好后由后台 worker 自动领取并按步骤执行（会连接项目 VPS、下载 AAB 并校验 SHA256），进度回写到本页。</p>
+    <p>任务建好后状态是「等待人工」，意思是这条任务已经登记、排队等后台领取：<strong>不需要把项目编号或任务 ID 发给任何人</strong>，worker 每分钟扫一次队列，领到就开始执行；同一个项目如果还有任务在跑，这条会排在它后面，等它跑完自动开始。执行过程中需要你亲自做的只有一处：在 Play Console 里上传 AAB、提交审核（自动化到校验 SHA256 为止）。远程桌面的分享链接和访问密码由后台从项目表的「VPS虚拟机信息」列自动读取，你不用手动输入；只有那一格没填访问密码、或分享链接已过期时，才需要先去表格里更新。</p>
+  </section>
+
+  <section class="review-section" id="review-progress">
+    <h2>任务进度</h2>
+    {% if progress %}
+    <div class="review-progress">
+      {% for item in progress %}
+      <article class="review-card">
+        <div class="review-card__head">
+          <span class="review-card__title">
+            <span class="review-card__project">{{ item.task.project_id }}</span>
+            <span class="review-card__id">任务 {{ item.task.task_id[:8] }}</span>
+          </span>
+          <span class="review-badge review-badge--{{ item.status }}">{{ item.status_label }}</span>
+        </div>
+        <p class="review-card__headline">{{ item.headline }}</p>
+        {% if item.status == "failed" %}
+        <div class="review-card__actions">
+          {% if item.retry_pending %}
+          <span class="review-retry-note">已请求重试，等后台领取后从失败那一步接着跑。</span>
+          {% else %}
+          <button type="button" class="review-retry-btn" data-retry-task="{{ item.task.task_id }}">从失败步骤重试</button>
+          <span class="review-retry-hint">保留已完成的步骤，只从失败那一步继续；不会重新建任务。</span>
+          {% endif %}
+          <button type="button" class="review-delete-btn"
+                  data-delete-task="{{ item.task.task_id }}"
+                  data-delete-project="{{ item.task.project_id }}">删除</button>
+        </div>
+        {% endif %}
+        {% if item.steps %}
+        <ol class="review-stepper">
+          {% for step in item.steps %}
+          <li class="review-step review-step--{{ step.state }}{% if step.manual %} review-step--manual{% endif %}"
+              title="{{ step.label }}：{{ step.state_label }}">
+            <span class="review-step__index">{{ loop.index }}</span>
+            <span class="review-step__label">{{ step.label }}</span>
+            <span class="review-step__state">{{ step.state_label }}</span>
+          </li>
+          {% endfor %}
+        </ol>
+        <p class="review-card__meta">
+          已完成 {{ item.done }}/{{ item.total }} 步{% if item.human %} · 等人工 {{ item.human }} 步{% endif %}{% if item.failed %} · 失败 {{ item.failed }} 步{% endif %}
+          {% if item.current and item.current.error %}<span class="review-card__error">原因：{{ item.current.error }}</span>{% endif %}
+        </p>
+        {% else %}
+        <p class="review-card__meta">还没有步骤：任务在队列里，等后台 worker 领取后开始。</p>
+        {% endif %}
+      </article>
+      {% endfor %}
+    </div>
+    {% else %}<p>暂无任务。</p>{% endif %}
+  </section>
+
+  <section class="review-section" id="review-recent">
+    <h2>最近任务</h2>
+    {% if tasks %}<table><thead><tr><th>任务 ID</th><th>项目</th><th>状态</th><th>来源</th><th>创建时间</th><th>操作</th></tr></thead><tbody>{% for task in tasks %}<tr><td>{{ task.task_id }}</td><td>{{ task.project_id }}</td><td>{{ task.status }}</td><td>{{ task.source }}</td><td>{{ task.created_at.isoformat() }}</td><td>{% if task.status == "failed" %}<button type="button" class="review-delete-btn" data-delete-task="{{ task.task_id }}" data-delete-project="{{ task.project_id }}">删除</button>{% else %}<span class="review-retry-hint">只有失败的任务能删</span>{% endif %}</td></tr>{% endfor %}</tbody></table>{% else %}<p>暂无任务。</p>{% endif %}
+  </section>
+
+  <section class="review-section">
     <h2>项目 VPS 配置</h2>
     <p>VPS 信息由项目表的 VPS 列提供，这里只显示是否已配置；凭据不会显示在页面上。</p>
     {% if vps %}<table><thead><tr><th>项目</th><th>标签</th><th>状态</th></tr></thead><tbody>{% for item in vps %}<tr><td>{{ item.project_id }}</td><td>{{ item.label }}</td><td>{{ '已配置' if item.enabled else '未启用' }}</td></tr>{% endfor %}</tbody></table>{% else %}<p>暂无已创建任务的 VPS 记录。</p>{% endif %}
   </section>
-  <section>
+
+  <section class="review-section">
     <h2>项目产物下载链接</h2>
     <p>在 VPS 的浏览器里打开下面的链接下载 aab。服务器不参与传输，也不保存文件。</p>
     {% if artifacts %}
@@ -39,39 +130,15 @@
     </table>
     {% else %}<p>暂无项目数据。</p>{% endif %}
   </section>
-  <section>
-    <h2>启动提审准备任务</h2>
-    <!-- 提示放在表单正上方：这一页有 233 行产物表格，提示放页首等于看不见。 -->
-    <div id="review-message" role="status" aria-live="polite"></div>
-    <form id="task-form" action="/api/review/tasks" method="post">
-      <div class="project-picker" data-project-picker>
-        <div class="project-picker__head">
-          <label class="project-picker__label" for="task-project-search">项目</label>
-          <span class="project-picker__status" data-picker-status></span>
-        </div>
-        <div class="project-picker__control">
-          <input type="search" id="task-project-search" class="project-picker__search" placeholder="输入编号 / 名称 / 包名，如 KL-1090、rummy、com.gnvg" autocomplete="off" spellcheck="false" aria-controls="task-project-list" aria-expanded="false" aria-autocomplete="list">
-          <ul id="task-project-list" class="project-picker__list" role="listbox" aria-label="匹配的项目"></ul>
-        </div>
-        <select name="project_id" id="task-project" class="project-picker__native" required>{% for project in projects %}<option value="{{ project.project_id }}" data-name="{{ project.project_name or '' }}" data-package="{{ project.package_name or '' }}">{{ project.project_id }} — {{ project.project_name or '' }}</option>{% endfor %}</select>
-      </div>
-      <input type="hidden" name="source" value="web">
-      <button type="submit">创建任务</button>
-    </form>
-    <p>创建只记录待人工处理任务，不会连接 VPS 或访问 Play Console。</p>
-    <p>任务建好后状态是「等待人工」，意思是这条任务已经登记、等人来启动：<strong>在对话里把项目编号（如 KL-1090）或这条任务 ID 发给 Agent</strong>，Agent 认领后按步骤执行，并把进度回写到本页。执行过程中需要你亲自做的只有两处：远程桌面分享页的访问密码，以及在 Play Console 里上传 AAB、提交审核。</p>
-    <h2>最近任务</h2>
-    {% if tasks %}<table><thead><tr><th>任务 ID</th><th>项目</th><th>状态</th><th>来源</th><th>创建时间</th></tr></thead><tbody>{% for task in tasks %}<tr><td>{{ task.task_id }}</td><td>{{ task.project_id }}</td><td>{{ task.status }}</td><td>{{ task.source }}</td><td>{{ task.created_at.isoformat() }}</td></tr>{% endfor %}</tbody></table>{% else %}<p>暂无任务。</p>{% endif %}
-  </section>
-  <section>
-    <h2>任务明细（步骤 / 审批 / 审计）</h2>
+
+  <section class="review-section" id="review-details">
+    <h2>任务明细（审批 / 审计）</h2>
+    <p>步骤进度见上方「任务进度」；这里留审批与审计记录备查。</p>
     {% if details %}
       {% for item in details %}
       <article>
         <h3>{{ item.task.task_id }} — {{ item.task.project_id }} — {{ item.task.status }}</h3>
         {% if item.task.package_name %}<p>包名 {{ item.task.package_name }} · 版本 {{ item.task.version_code }} · 轨道 {{ item.task.target_track }} · 产物 {{ item.task.artifact_sha256 }}</p>{% endif %}
-        <h4>步骤</h4>
-        {% if item.steps %}<table><thead><tr><th>#</th><th>步骤</th><th>状态</th><th>尝试</th><th>错误</th></tr></thead><tbody>{% for step in item.steps %}<tr><td>{{ step.seq }}</td><td>{{ step.step_key }}</td><td>{{ step.status }}</td><td>{{ step.attempt }}</td><td>{{ step.error or '' }}</td></tr>{% endfor %}</tbody></table>{% else %}<p>无步骤。</p>{% endif %}
         <h4>审批</h4>
         {% if item.approvals %}<table><thead><tr><th>步骤</th><th>动作</th><th>目标</th><th>决定</th><th>决定人</th><th>请求时间</th></tr></thead><tbody>{% for approval in item.approvals %}<tr><td>{{ approval.step_key }}</td><td>{{ approval.action }}</td><td>{{ approval.target }}</td><td>{{ approval.decision }}</td><td>{{ approval.decided_by or approval.requested_by }}</td><td>{{ approval.requested_at.isoformat() }}</td></tr>{% endfor %}</tbody></table>{% else %}<p>无审批记录。</p>{% endif %}
         <h4>审计（最近 20 条）</h4>
@@ -81,10 +148,25 @@
     {% else %}<p>暂无任务明细。</p>{% endif %}
     <form action="/review/logout" method="post"><button type="submit">退出登录</button></form>
   </section>
+
+  <!-- 删除失败任务：必须先确认，弹框里写明任务编号、项目编号和「删了找不回」。 -->
+  <div class="modal" id="delete-task-modal" hidden aria-hidden="true">
+    <div class="modal__backdrop" data-modal-close></div>
+    <div class="modal__panel" role="alertdialog" aria-labelledby="delete-task-title">
+      <h2 id="delete-task-title" class="modal__title">删除任务</h2>
+      <p class="modal__body">任务编号：<code data-delete-task-id></code><br>项目编号：<code data-delete-task-project></code></p>
+      <p class="modal__body delete-task__warn">任务、步骤和重试记录会从库里彻底删除，<strong>删了找不回</strong>。项目本身、机器绑定和表格都不动，也不会发任何消息。</p>
+      <p class="modal__body delete-task__error" data-delete-task-error hidden></p>
+      <div class="modal__actions">
+        <button type="button" class="btn btn--ghost" data-modal-close>取消</button>
+        <button type="button" class="btn btn--danger" data-delete-task-submit>确认删除</button>
+      </div>
+    </div>
+  </div>
 </main>
 <script>
   const message = document.getElementById('review-message');
-  // 「最近任务」「任务明细」是服务端渲染的：建完任务不重载，新任务就不会出现在页面上。
+  // 「最近任务」「任务进度」是服务端渲染的：建完任务不重载，新任务就不会出现在页面上。
   // 提示先存进 sessionStorage，重载后原样放回并滚回表单，否则刷新完就什么都不剩。
   const PENDING_KEY = 'cgr.reviewPendingMessage';
   try {
@@ -107,6 +189,15 @@
         message.textContent = '请先搜索并选择一个项目。';
         return;
       }
+      // 机器面板只拦两种：没绑机器、绑的机器全部已停用。warn（机器多了 / 链接过期 /
+      // 机器信息没查到）只提示，照常可以建。
+      const machineState = form.dataset.machineCheck;
+      if (machineState && machineState !== 'ok' && machineState !== 'warn') {
+        const why = document.querySelector('[data-machine-state]')?.textContent || '机器信息还没确认';
+        message.textContent = `还不能创建任务：${why}`;
+        message.scrollIntoView({ block: 'start' });
+        return;
+      }
       try {
         const response = await fetch(form.action, {
           method: 'POST',
@@ -115,7 +206,9 @@
         });
         const result = await response.json();
         if (!response.ok) throw new Error(result.detail || '请求失败');
-        const text = `任务 ${result.task_id} 已创建，状态：${result.status}。下一步：把项目编号或这条任务 ID 发给 Agent，Agent 认领后开始执行。`;
+        const text = result.queued
+          ? `任务 ${result.task_id} 已排队，状态：${result.status}。同一个项目还有任务在跑，等它跑完后这条会自动开始；不需要把项目编号或任务 ID 发给任何人。`
+          : `任务 ${result.task_id} 已创建，状态：${result.status}。后台会自动领取并按步骤执行，不需要把项目编号或任务 ID 发给任何人；进度会回写到本页。`;
         let stored = false;
         try {
           sessionStorage.setItem(PENDING_KEY, JSON.stringify(text));
@@ -126,12 +219,37 @@
         if (stored) {
           location.reload();
         } else {
-          message.textContent = `${text}（刷新本页可在「最近任务」里看到它）`;
+          message.textContent = `${text}（刷新本页可在「任务进度」里看到它）`;
         }
       } catch (error) {
         message.textContent = error.message;
       }
     });
   }
+
+  // 失败卡片上的「从失败步骤重试」：只发一个请求，成功后重载看最新进度。
+  // 删除任务后页面只局部重画任务区域（不整页重载），新画出来的按钮要重新绑一次。
+  function bindRetryButtons() {
+    for (const button of document.querySelectorAll('[data-retry-task]')) {
+      if (button.dataset.retryBound === '1') continue;
+      button.dataset.retryBound = '1';
+      button.addEventListener('click', async () => {
+        const taskId = button.getAttribute('data-retry-task');
+        button.disabled = true;
+        try {
+          const response = await fetch(`/api/review/tasks/${taskId}/retry`, { method: 'POST' });
+          const result = await response.json();
+          if (!response.ok) throw new Error(result.detail || '重试请求失败');
+          location.reload();
+        } catch (error) {
+          button.disabled = false;
+          message.textContent = error.message;
+          message.scrollIntoView({ block: 'start' });
+        }
+      });
+    }
+  }
+  bindRetryButtons();
+  document.addEventListener('cgr:review-refreshed', bindRetryButtons);
 </script>
 {% endblock %}

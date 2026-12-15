@@ -12,6 +12,19 @@ from src.web.cache import ProjectCache
 VPS_SECRET = "https://host.invalid/remote?key=SECRET password=SECRET"
 
 
+def _bind_machine(app, project_id: str = "PRJ-1") -> str:
+    """第 ② 步之后建任务要求项目绑定一台机器（机器表是唯一来源）。"""
+    store = getattr(app.state, "vps_machine_store", None)
+    if store is None:
+        return ""
+    machine = store.create(
+        provider="kuniao", share_url="https://host.invalid/i/remote/1?type=share&key=K",
+        password="PW", external_no="1",
+    )
+    store.bind(machine["machine_id"], project_id)
+    return machine["machine_id"]
+
+
 def _project_with_vps(value: str = VPS_SECRET) -> Project:
     """带一个已配置 vps_info 列的项目；VPS 凭据来自项目数据，不再手工录入。"""
     return Project(
@@ -38,6 +51,7 @@ def client(tmp_path):
     cfg = MagicMock()
     cfg.review_api_key = "correct-token"
     app = create_app(cfg, store, MagicMock(), MagicMock())
+    _bind_machine(app)
     app.state.cache = cache
     return TestClient(app, headers={"X-Review-API-Key": "correct-token"}), store
 
@@ -190,11 +204,14 @@ def test_vps_endpoint_is_disabled_and_task_round_trips(client):
         "created_at": "2000-01-01T00:00:00+00:00",
     })
     assert created.status_code == 201
-    task = created.json()
+    payload = created.json()
+    # queued 是创建响应独有的提示字段（列表/详情接口不带），比对前先摘掉。
+    assert payload["queued"] is False
+    task = {key: value for key, value in payload.items() if key != "queued"}
     assert task["task_id"] != "forged"
     assert task["status"] == "waiting_human"
     assert task["created_at"].startswith("20")
-    assert task["vps_id"].startswith("vps-")
+    assert task["vps_id"].startswith("VPS-")
     assert "SECRET" not in created.text
     assert store.get_review_task(task["task_id"]) is not None
     assert http.get("/api/review/tasks", params={"project_id": "PRJ-1"}).json()["tasks"] == [task]
@@ -207,36 +224,21 @@ def test_task_requires_existing_project(client):
     assert response.status_code == 404
 
 
-def test_task_requires_exactly_one_configured_vps(client):
+def test_task_requires_exactly_one_bound_machine(client):
+    """机器表是唯一来源：没绑机器 / 绑了两台都建不了任务。"""
     http, _ = client
-    http.app.state.cache.replace([Project(project_id="PRJ-1", project_name="Test project")])
-    missing = http.post("/api/review/tasks", json={"project_id": "PRJ-1", "source": "web"})
-    assert missing.status_code == 409
-    assert missing.json()["detail"] == "project must have exactly one configured VPS"
-
-
-def test_task_rejects_an_empty_vps_column(client):
-    http, _ = client
-    http.app.state.cache.replace([_project_with_vps("   ")])
-    response = http.post("/api/review/tasks", json={"project_id": "PRJ-1", "source": "web"})
-    assert response.status_code == 409
-
-
-def test_task_rejects_two_configured_vps_columns(client):
-    http, _ = client
-    project = _project_with_vps()
-    project.sheets.append(SheetView(
-        spreadsheet_id="ss2",
-        sheet_name="第二张表",
-        fields=[Field(
-            name="VPS信息", value="https://other.invalid/remote", column_index=3, row_index=2,
-            recognized_as="vps_info",
-        )],
-        fetched_at=datetime.now(timezone.utc),
-    ))
-    http.app.state.cache.replace([project])
-    response = http.post("/api/review/tasks", json={"project_id": "PRJ-1", "source": "web"})
-    assert response.status_code == 409
+    store = http.app.state.vps_machine_store
+    # 夹具里已经绑了一台；再绑一台 → 409。
+    extra = store.create(provider="zhanfu", share_url="https://b.invalid", password="PW")
+    store.bind(extra["machine_id"], "PRJ-1")
+    two = http.post("/api/review/tasks", json={"project_id": "PRJ-1", "source": "web"})
+    assert two.status_code == 409
+    assert "exactly one VPS machine" in two.json()["detail"]
+    # 全部解绑 → 也是 409。
+    for machine in store.machines_of_project("PRJ-1"):
+        store.unbind(machine["machine_id"], "PRJ-1")
+    none = http.post("/api/review/tasks", json={"project_id": "PRJ-1", "source": "web"})
+    assert none.status_code == 409
 
 
 def test_vps_listing_never_exposes_a_host_or_the_secret(client):
@@ -245,7 +247,7 @@ def test_vps_listing_never_exposes_a_host_or_the_secret(client):
     listing = http.get("/api/review/vps", params={"project_id": "PRJ-1"})
     assert listing.status_code == 200
     entry = listing.json()["vps"][0]
-    assert entry["vps_id"].startswith("vps-")
+    assert entry["vps_id"].startswith("VPS-")
     assert "host" not in entry
     assert "SECRET" not in listing.text
 

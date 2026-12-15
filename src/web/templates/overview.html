@@ -7,7 +7,10 @@
   <h1 class="page__title">
     <span>📦 项目管理</span>
     <span style="font-size: 13px; color: var(--c-text-muted); font-weight: normal;">
-      共 <strong data-project-count>{{ summaries | length }}</strong> 个项目
+      共 <strong data-project-count>{{ active_count }}</strong> 个项目
+      {% if deleted_count %}
+        <span data-deleted-count>（已删除 {{ deleted_count }} 个）</span>
+      {% endif %}
     </span>
     <button type="button" id="btn-new-project"
             class="page__title-btn"
@@ -125,128 +128,176 @@
     </div>
   </div>
 
+  {# 删除项目 modal（默认隐藏，由 project-delete.js 控制） #}
+  <div id="delete-project-modal" class="modal" hidden aria-hidden="true">
+    <div class="modal__backdrop" data-modal-close></div>
+    <div class="modal__panel" role="dialog" aria-labelledby="delete-project-title">
+      <h2 id="delete-project-title" class="modal__title">删除项目</h2>
+      <p class="delete-project__note">
+        删除只是打「已删除」标记：Google 表格里的行不动，映射、提审任务、播报记录都保留；
+        已绑的机器会自动解绑。列表默认不再显示它，勾选「显示已删除」可以恢复。
+        删除与恢复都不会发任何 Telegram 消息。
+      </p>
+      <div id="delete-project-warnings" class="delete-project__warnings" hidden></div>
+      <div class="form-row">
+        <label class="form-row__label" for="delete-project-confirm">
+          请输入完整项目编号确认：<strong id="delete-project-id"></strong>
+        </label>
+        <input id="delete-project-confirm" type="text" autocomplete="off"
+               placeholder="把上面的编号原样敲一遍">
+      </div>
+      <div id="delete-project-error" class="form-error" hidden></div>
+      <div class="modal__actions">
+        <button type="button" data-modal-close class="btn btn--ghost">取消</button>
+        <button type="button" id="delete-project-submit" class="btn btn--danger" disabled>确认删除</button>
+      </div>
+    </div>
+  </div>
+
   {% if summaries %}
+    {# 检查进度记忆：平时不显示（hidden），有记录时才由 overview-check-memory.js 填内容。
+       放在卡片外面是因为卡片有 overflow:hidden，吸顶（sticky）在里面会失效。 #}
+    <div id="check-memory-bar" class="check-memory-bar" hidden></div>
     <section class="overview-card">
       <header class="overview-card__header">
         <div class="overview-card__title">所有项目</div>
         <div class="overview-card__hint">状态变更自动播报到对应群</div>
       </header>
       <div class="overview-filters">
-        <input type="search"
-               id="filter-id"
-               class="overview-filter overview-filter--search"
-               placeholder="🔍 搜索项目编号…"
-               autocomplete="off">
-        <button type="button" id="filter-status-all" class="overview-filter overview-filter--toggle">全选</button>
-        <div class="overview-status-filter" id="filter-status">
-          <label class="status-chip status-chip--ordered">
-            <input type="checkbox" value="ORDERED" checked>
-            <span class="status-badge__dot"></span>
-            <span class="status-chip__name">对方下单</span>
-          </label>
-          <label class="status-chip status-chip--making">
-            <input type="checkbox" value="MAKING" checked>
-            <span class="status-badge__dot"></span>
-            <span class="status-chip__name">我方制作中</span>
-          </label>
-          <label class="status-chip status-chip--client-review">
-            <input type="checkbox" value="CLIENT_REVIEW" checked>
-            <span class="status-badge__dot"></span>
-            <span class="status-chip__name">对方验收中</span>
-          </label>
-          <label class="status-chip status-chip--rework">
-            <input type="checkbox" value="REWORK" checked>
-            <span class="status-badge__dot"></span>
-            <span class="status-chip__name">返工中</span>
-          </label>
-          <label class="status-chip status-chip--waiting-aab">
-            <input type="checkbox" value="WAITING_AAB" checked>
-            <span class="status-badge__dot"></span>
-            <span class="status-chip__name">等待AAB包</span>
-          </label>
-          <label class="status-chip status-chip--waiting-submit">
-            <input type="checkbox" value="WAITING_SUBMIT" checked>
-            <span class="status-badge__dot"></span>
-            <span class="status-chip__name">等待提审</span>
-          </label>
-          <label class="status-chip status-chip--submitting">
-            <input type="checkbox" value="SUBMITTING" checked>
-            <span class="status-badge__dot"></span>
-            <span class="status-chip__name">提审中</span>
-          </label>
-          <label class="status-chip status-chip--first-passed">
-            <input type="checkbox" value="FIRST_REVIEW_PASSED" checked>
-            <span class="status-badge__dot"></span>
-            <span class="status-chip__name">一审通过</span>
-          </label>
-          <label class="status-chip status-chip--first-rejected">
-            <input type="checkbox" value="FIRST_REVIEW_REJECTED" checked>
-            <span class="status-badge__dot"></span>
-            <span class="status-chip__name">一审打回</span>
-          </label>
-          <label class="status-chip status-chip--second-review">
-            <input type="checkbox" value="SECOND_REVIEW" checked>
-            <span class="status-badge__dot"></span>
-            <span class="status-chip__name">复审中</span>
-          </label>
-          <label class="status-chip status-chip--remaking">
-            <input type="checkbox" value="REMAKING" checked>
-            <span class="status-badge__dot"></span>
-            <span class="status-chip__name">我方重做中</span>
-          </label>
-          <label class="status-chip status-chip--published">
-            <input type="checkbox" value="PUBLISHED" checked>
-            <span class="status-badge__dot"></span>
-            <span class="status-chip__name">已发布</span>
-          </label>
-          <label class="status-chip status-chip--off-shelf">
-            <input type="checkbox" value="OFF_SHELF" checked>
-            <span class="status-badge__dot"></span>
-            <span class="status-chip__name">已下架</span>
-          </label>
-          <label class="status-chip status-chip--unknown">
-            <input type="checkbox" value="NONE" checked>
-            <span class="status-badge__dot"></span>
-            <span class="status-chip__name">未知</span>
+        {# 第一行：搜索框 + 回款 + 计数 + 显示已删除——一行优先，放不下再换行。 #}
+        <div class="overview-filters__row">
+          <input type="search"
+                 id="filter-id"
+                 class="overview-filter overview-filter--search"
+                 placeholder="🔍 搜索项目编号…"
+                 autocomplete="off">
+          <input type="search"
+                 id="filter-package"
+                 class="overview-filter overview-filter--search"
+                 placeholder="🔍 搜索包名…"
+                 autocomplete="off">
+          <button type="button" id="filter-payment-all" class="overview-filter overview-filter--toggle">全选</button>
+          <div class="overview-status-filter overview-payment-filter" id="filter-payment">
+            <span class="overview-payment-filter__label">回款</span>
+            <label class="status-chip status-chip--paid">
+              <input type="checkbox" value="PAID" checked>
+              <span class="status-badge__dot"></span>
+              <span class="status-chip__name">已回款</span>
+            </label>
+            <label class="status-chip status-chip--unpaid">
+              <input type="checkbox" value="UNPAID" checked>
+              <span class="status-badge__dot"></span>
+              <span class="status-chip__name">未回款</span>
+            </label>
+            <label class="status-chip status-chip--no-payment">
+              <input type="checkbox" value="NONE" checked>
+              <span class="status-badge__dot"></span>
+              <span class="status-chip__name">无记录</span>
+            </label>
+          </div>
+          <span class="overview-filters__count" id="filter-count"></span>
+          <label class="overview-filter overview-filter--check">
+            <input type="checkbox" id="filter-show-deleted">
+            <span>显示已删除</span>
           </label>
         </div>
-        <button type="button" id="filter-payment-all" class="overview-filter overview-filter--toggle">全选</button>
-        <div class="overview-status-filter overview-payment-filter" id="filter-payment">
-          <span class="overview-payment-filter__label">回款</span>
-          <label class="status-chip status-chip--paid">
-            <input type="checkbox" value="PAID" checked>
-            <span class="status-badge__dot"></span>
-            <span class="status-chip__name">已回款</span>
-          </label>
-          <label class="status-chip status-chip--unpaid">
-            <input type="checkbox" value="UNPAID" checked>
-            <span class="status-badge__dot"></span>
-            <span class="status-chip__name">未回款</span>
-          </label>
-          <label class="status-chip status-chip--no-payment">
-            <input type="checkbox" value="NONE" checked>
-            <span class="status-badge__dot"></span>
-            <span class="status-chip__name">无记录</span>
-          </label>
+        {# 第二行：14 个状态 chip 横向排开、自动换行（原来被挤成一整列，把筛选区撑得比列表还高）。 #}
+        <div class="overview-filters__row overview-filters__row--status">
+          <button type="button" id="filter-status-all" class="overview-filter overview-filter--toggle">全选</button>
+          <div class="overview-status-filter" id="filter-status">
+            <label class="status-chip status-chip--ordered">
+              <input type="checkbox" value="ORDERED" checked>
+              <span class="status-badge__dot"></span>
+              <span class="status-chip__name">对方下单</span>
+            </label>
+            <label class="status-chip status-chip--making">
+              <input type="checkbox" value="MAKING" checked>
+              <span class="status-badge__dot"></span>
+              <span class="status-chip__name">我方制作中</span>
+            </label>
+            <label class="status-chip status-chip--client-review">
+              <input type="checkbox" value="CLIENT_REVIEW" checked>
+              <span class="status-badge__dot"></span>
+              <span class="status-chip__name">对方验收中</span>
+            </label>
+            <label class="status-chip status-chip--rework">
+              <input type="checkbox" value="REWORK" checked>
+              <span class="status-badge__dot"></span>
+              <span class="status-chip__name">返工中</span>
+            </label>
+            <label class="status-chip status-chip--waiting-aab">
+              <input type="checkbox" value="WAITING_AAB" checked>
+              <span class="status-badge__dot"></span>
+              <span class="status-chip__name">等待AAB包</span>
+            </label>
+            <label class="status-chip status-chip--waiting-submit">
+              <input type="checkbox" value="WAITING_SUBMIT" checked>
+              <span class="status-badge__dot"></span>
+              <span class="status-chip__name">等待提审</span>
+            </label>
+            <label class="status-chip status-chip--submitting">
+              <input type="checkbox" value="SUBMITTING" checked>
+              <span class="status-badge__dot"></span>
+              <span class="status-chip__name">提审中</span>
+            </label>
+            <label class="status-chip status-chip--first-passed">
+              <input type="checkbox" value="FIRST_REVIEW_PASSED" checked>
+              <span class="status-badge__dot"></span>
+              <span class="status-chip__name">一审通过</span>
+            </label>
+            <label class="status-chip status-chip--first-rejected">
+              <input type="checkbox" value="FIRST_REVIEW_REJECTED" checked>
+              <span class="status-badge__dot"></span>
+              <span class="status-chip__name">一审打回</span>
+            </label>
+            <label class="status-chip status-chip--second-review">
+              <input type="checkbox" value="SECOND_REVIEW" checked>
+              <span class="status-badge__dot"></span>
+              <span class="status-chip__name">复审中</span>
+            </label>
+            <label class="status-chip status-chip--remaking">
+              <input type="checkbox" value="REMAKING" checked>
+              <span class="status-badge__dot"></span>
+              <span class="status-chip__name">我方重做中</span>
+            </label>
+            <label class="status-chip status-chip--published">
+              <input type="checkbox" value="PUBLISHED" checked>
+              <span class="status-badge__dot"></span>
+              <span class="status-chip__name">已发布</span>
+            </label>
+            <label class="status-chip status-chip--off-shelf">
+              <input type="checkbox" value="OFF_SHELF" checked>
+              <span class="status-badge__dot"></span>
+              <span class="status-chip__name">已下架</span>
+            </label>
+            <label class="status-chip status-chip--unknown">
+              <input type="checkbox" value="NONE" checked>
+              <span class="status-badge__dot"></span>
+              <span class="status-chip__name">未知</span>
+            </label>
+          </div>
         </div>
-        <span class="overview-filters__count" id="filter-count"></span>
       </div>
       <table class="overview-table" id="overview-table">
         <thead>
           <tr>
-            <th style="width: 14%;">项目编号</th>
-            <th style="width: 22%;">项目名</th>
-            <th style="width: 16%;">当前状态</th>
-            <th style="width: 12%;">回款</th>
-            <th style="width: 14%;">停留</th>
-            <th style="width: 12%;">上线时间</th>
+            <th style="width: 13%;">项目编号</th>
+            <th style="width: 20%;">项目名</th>
+            <th style="width: 14%;">当前状态</th>
+            <th style="width: 10%;">回款</th>
+            <th style="width: 12%;">停留</th>
+            <th style="width: 11%;">上线时间</th>
+            <th style="width: 10%;">机器</th>
             <th style="width: 10%; text-align: right;">操作</th>
           </tr>
         </thead>
         <tbody>
           {% for s in summaries %}
-            <tr class="overview-row"
+            {% set m = project_machines.get(s.project_id) %}
+            <tr class="overview-row{% if s.deleted %} overview-row--deleted{% endif %}"
+                {% if s.deleted %}style="display:none"{% endif %}
                 data-project-id="{{ s.project_id }}"
+                data-deleted="{{ '1' if s.deleted else '0' }}"
                 data-status="{{ s.status.value if s.status else 'NONE' }}"
                 data-package="{{ s.package_name or '' }}"
                 data-name="{{ s.project_name or '' }}"
@@ -254,7 +305,11 @@
                 data-store-status="{{ s.last_store_check_result or '' }}"
                 data-store-next="{{ s.next_store_check_at.isoformat() if s.next_store_check_at else '' }}"
                 data-store-url="{{ s.store_url or '' }}"
-                data-published-at="{{ s.published_at.isoformat() if s.published_at else '' }}">
+                data-published-at="{{ s.published_at.isoformat() if s.published_at else '' }}"
+                data-machine-id="{{ m.machine_id if m else '' }}"
+                data-machine-url="{{ m.share_url if m else '' }}"
+                data-machine-pw="{{ ('1' if m.has_password else '0') if m else '' }}"
+                data-machine-count="{{ m.machine_count if m else 0 }}">
               <td>
                 <a href="/project/{{ s.project_id }}" class="overview-row__id">{{ s.project_id }}</a>
                 <span class="platform-chip platform-chip--{{ s.platform }}">
@@ -266,6 +321,15 @@
                   <span class="overview-row__name">{{ s.project_name }}</span>
                 {% else %}
                   <span class="overview-row__name--placeholder">（未命名）</span>
+                {% endif %}
+                {# 包名：与项目名同一格，第二行小字灰色；不新增列，表格不变宽。 #}
+                {% if s.package_name %}
+                  <span class="overview-row__package" title="{{ s.package_name }}">{{ s.package_name }}</span>
+                {% else %}
+                  <span class="overview-row__package overview-row__package--empty">未登记</span>
+                {% endif %}
+                {% if s.deleted %}
+                  <span class="overview-row__deleted-badge">已删除</span>
                 {% endif %}
               </td>
               <td>
@@ -291,14 +355,36 @@
                   <span class="overview-row__published-at overview-row__published-at--empty">—</span>
                 {% endif %}
               </td>
+              <td class="overview-row__machine-cell">
+                {% if m %}
+                  <span class="overview-row__machine">{{ m.machine_id }}{% if m.machine_count > 1 %}<span class="overview-row__machine-extra" title="这个项目绑了 {{ m.machine_count }} 台机器，默认用编号最小的那台">+{{ m.machine_count - 1 }}</span>{% endif %}</span>
+                  <button type="button" class="vps-open-btn vps-open-btn--row"
+                          data-vps-open="{{ m.machine_id }}"
+                          data-vps-url="{{ m.share_url }}"
+                          data-vps-has-pw="{{ '1' if m.has_password else '0' }}"
+                          data-project-id="{{ s.project_id }}"
+                          {% if not m.share_url %}disabled title="这台机器没有访问链接"{% endif %}>打开 VPS</button>
+                {% else %}
+                  <span class="overview-row__machine overview-row__machine--none">未分配</span>
+                  <button type="button" class="vps-open-btn vps-open-btn--row" disabled
+                          title="这个项目还没有分配机器">打开 VPS</button>
+                {% endif %}
+              </td>
               <td style="text-align: right;">
-                <a href="/project/{{ s.project_id }}" class="overview-row__view">查看 →</a>
-                {% if s.store_url and s.status and s.status.value == 'SECOND_REVIEW' %}
-                <button type="button"
-                        class="store-monitor-btn"
-                        data-action="monitor-now"
-                        data-project-id="{{ s.project_id }}"
-                        title="立即监测商店上架">↻</button>
+                {% if s.deleted %}
+                  <button type="button" class="overview-row__restore"
+                          data-project-restore="{{ s.project_id }}">恢复</button>
+                {% else %}
+                  <a href="/project/{{ s.project_id }}" class="overview-row__view">查看 →</a>
+                  {% if s.store_url and s.status and s.status.value == 'SECOND_REVIEW' %}
+                  <button type="button"
+                          class="store-monitor-btn"
+                          data-action="monitor-now"
+                          data-project-id="{{ s.project_id }}"
+                          title="立即监测商店上架">↻</button>
+                  {% endif %}
+                  <button type="button" class="overview-row__delete"
+                          data-project-delete="{{ s.project_id }}">删除</button>
                 {% endif %}
               </td>
             </tr>
@@ -414,6 +500,41 @@
           btn.disabled = false;
         }
       });
+    });
+  })();
+</script>
+
+<script>
+  // 「打开 VPS」：与项目详情页 / 机器列表页同一套口径 ——
+  // 先在点击事件里**同步**登记剪贴板写入（还在用户手势内），再开新标签页；
+  // 复制写审计（action=vps_password_copied:overview），密码明文只进剪贴板、不进 DOM；
+  // 失败必须提示，不能静默。取密码走既有接口 /api/vps/machines/{id}/password?action=copy。
+  // 用事件委托挂在表上：overview-live.js 动态新增的行同样能点。
+  (function () {
+    const table = document.getElementById("overview-table");
+    if (!table) return;
+    let clip = null;
+    import("/static/js/clipboard.js").then((m) => { clip = m; }).catch((err) => {
+      console.error("clipboard module load failed", err);
+    });
+    table.addEventListener("click", (ev) => {
+      const btn = ev.target.closest("[data-vps-open]");
+      if (!btn || btn.disabled) return;
+      const machineId = btn.dataset.vpsOpen;
+      const url = btn.dataset.vpsUrl || "";
+      if (!clip) {
+        // 模块没加载成功：链接照常打开，但必须告诉用户密码没复制。
+        if (url) window.open(url, "_blank", "noopener,noreferrer");
+        window.alert("已打开链接，但自动复制密码的脚本没加载成功：请到项目详情页点「显示」后手动复制。");
+        return;
+      }
+      clip.openAndCopyPassword({
+        machineId,
+        hasPassword: btn.dataset.vpsHasPw === "1",
+        source: "overview",
+        projectId: btn.dataset.projectId || "",
+      });
+      if (url) window.open(url, "_blank", "noopener,noreferrer");
     });
   })();
 </script>

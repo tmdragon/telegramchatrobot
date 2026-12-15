@@ -25,10 +25,12 @@ from typing import Optional
 
 from telegram.ext import Application
 
+from src.bot.service_ext import ServiceExtMixin
+
 log = logging.getLogger(__name__)
 
 
-class BotService:
+class BotService(ServiceExtMixin):
     def __init__(self) -> None:
         self._app: Optional[Application] = None
         self._bot_username: Optional[str] = None
@@ -145,6 +147,16 @@ class BotService:
         await self._app.bot.send_message(
             chat_id=chat_id, text=text, parse_mode="MarkdownV2"
         )
+
+    async def send_message_plain(self, chat_id: int | str, text: str) -> None:
+        """发送**纯文本**消息（不带 parse_mode）。Telegram API 异常向上抛。
+
+        投放信息（/info 输出）里的值含 . : ( 等 MarkdownV2 保留字符，
+        带 parse_mode 会被 Telegram 拒收，所以这条链路必须纯文本发。
+        """
+        if self._app is None:
+            raise RuntimeError("BotService not started")
+        await self._app.bot.send_message(chat_id=chat_id, text=text)
 
     async def send_photo(
         self,

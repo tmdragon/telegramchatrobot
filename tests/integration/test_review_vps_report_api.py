@@ -24,6 +24,19 @@ VPS_CELL = (
 UNAUTHORIZED = "invalid vps report token"
 
 
+def _bind_machine(app, project_id: str = "PRJ-1") -> str:
+    """第 ② 步之后建任务要求项目绑定一台机器（机器表是唯一来源）。"""
+    store = getattr(app.state, "vps_machine_store", None)
+    if store is None:
+        return ""
+    machine = store.create(
+        provider="kuniao", share_url="https://host.invalid/i/remote/1?type=share&key=K",
+        password="PW", external_no="1",
+    )
+    store.bind(machine["machine_id"], project_id)
+    return machine["machine_id"]
+
+
 def _project() -> Project:
     return Project(
         project_id="PRJ-1",
@@ -50,6 +63,7 @@ def env(tmp_path):
     cfg.review_api_key = "correct-token"
     cfg.review_vps_report_secret = SECRET
     app = create_app(cfg, store, MagicMock(), MagicMock())
+    _bind_machine(app)
     app.state.cache = cache
     app.state.review_workflow.cache = cache
     task = app.state.review_workflow.start_task("PRJ-1", "web")
@@ -69,6 +83,30 @@ def test_canary_accepts_valid_token(env):
     response = http.post(f"/api/review/vps-canary/{task.task_id}", headers=_header(token))
     assert response.status_code == 200
     assert response.json() == {"ok": True}
+
+
+def test_arrivals_are_counted_accepted_and_rejected(env):
+    """到达计数只给诊断用：worker 靠它区分「命令没到 VPS」和「到了但被拒」。"""
+    http, app, store, task = env
+    registry = app.state.vps_report_registry
+    registry.reset_arrivals(task.task_id, KIND_CANARY)
+
+    bad = http.post(f"/api/review/vps-canary/{task.task_id}", headers=_header("1.bad"))
+    assert bad.status_code == 401
+    good = http.post(f"/api/review/vps-canary/{task.task_id}",
+                     headers=_header(mint_token(SECRET, task.task_id, KIND_CANARY)))
+    assert good.status_code == 200
+
+    stats = registry.arrivals(task.task_id, KIND_CANARY)
+    assert stats == {"total": 2, "accepted": 1, "rejected": 1}
+
+
+def test_arrival_counting_does_not_change_the_public_response(env):
+    """计数是内部诊断：对外仍然只有同一句 401 文案，不泄露任何信息。"""
+    http, app, store, task = env
+    response = http.post(f"/api/review/vps-canary/{task.task_id}", headers=_header("1.bad"))
+    assert response.status_code == 401
+    assert response.json() == {"detail": UNAUTHORIZED}   # 响应体一个字都没多
 
 
 def test_token_is_single_use(env):

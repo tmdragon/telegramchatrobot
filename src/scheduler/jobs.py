@@ -83,6 +83,18 @@ def build_scheduler(
             coalesce=True,
         )
 
+    # === 播报对账（只读、只记日志）：找出「状态变了但没有成功播报」的项目 ===
+    if refresher is not None:
+        scheduler.add_job(
+            _broadcast_reconcile_wrapper,
+            trigger=IntervalTrigger(minutes=60),
+            args=(broadcast_svc,),
+            id="broadcast-reconcile",
+            replace_existing=True,
+            max_instances=1,
+            coalesce=True,
+        )
+
     # === 商店上架监测：每 N 分钟扫一次 SECOND_REVIEW 项目 ===
     if broadcast_cfg.store_monitor_interval_minutes > 0 and refresher is not None:
         scheduler.add_job(
@@ -145,6 +157,26 @@ async def _review_worker_wrapper(review_worker) -> None:
         await review_worker.run_once()
     except Exception:  # noqa: BLE001
         log.exception("review-worker: run_once 崩了")
+
+
+async def _broadcast_reconcile_wrapper(broadcast_svc: "BroadcastSvc") -> None:
+    """定时入口：只读对账 —— 找出「状态变了但没有成功播报」的项目并记日志。
+
+    **只读、不发任何消息**：只把欠账写进日志，方便人工补发。
+    """
+    try:
+        rows = await asyncio.to_thread(broadcast_svc.store.find_unbroadcast_projects)
+    except Exception:  # noqa: BLE001
+        log.exception("broadcast-reconcile: 查询失败")
+        return
+    if rows:
+        log.warning(
+            "broadcast-reconcile: %d 个项目状态已变但没有成功播报：%s",
+            len(rows),
+            "、".join(f"{r['project_id']}({r['status_code']})" for r in rows[:30]),
+        )
+    else:
+        log.info("broadcast-reconcile: 没有欠账")
 
 
 async def _online_check_wrapper(
@@ -500,12 +532,18 @@ async def _online_check_one(
                 await refresher.refresh_now()
                 refreshed = refresher.cache.get(project.project_id)
                 if refreshed is not None:
-                    try:
-                        await broadcast_svc.broadcast_project_now(
-                            refresher, refreshed, trigger=BroadcastTrigger.STATUS_CHANGE,
+                    # 2026-12-09 之前这里播报抛异常会被 `except Exception: pass` 吞掉，
+                    # 而 broadcast_project_now 当时已经先 ack 出队 → 变更永久丢失、
+                    # 无日志无告警。现在 broadcast_project_now 成功才出队，失败会
+                    # 留在队列里等下一轮；这里只补一条日志。
+                    result_bc = await broadcast_svc.broadcast_project_now(
+                        refresher, refreshed, trigger=BroadcastTrigger.STATUS_CHANGE,
+                    )
+                    if not result_bc.get("sent"):
+                        log.warning(
+                            "online_check: %s 确认下架后播报未成功（%s），已留在待播队列",
+                            project.project_id, result_bc,
                         )
-                    except Exception:  # noqa: BLE001
-                        pass
                 # 这次 refresh 顺带发现的其他项目的状态变化也播出去
                 await broadcast_svc.broadcast_pending_changes(refresher)
             await broadcast_svc.broadcast_internal_only_with_text(

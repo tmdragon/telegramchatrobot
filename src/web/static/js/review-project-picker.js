@@ -82,6 +82,13 @@ export function init() {
   let activeIndex = -1;
   let chosenLabel = "";
 
+  // 选中/清空都要通知外面（机器面板要跟着换或清掉）。
+  function notify(projectId) {
+    document.dispatchEvent(new CustomEvent("cgr:review-project-change", {
+      detail: { project_id: projectId || "" },
+    }));
+  }
+
   function setStatus(text) {
     status.textContent = text;
   }
@@ -172,6 +179,7 @@ export function init() {
     input.value = chosenLabel;
     close();
     setStatus(`已选：${chosenLabel}`);
+    notify(item.id);
   }
 
   input.addEventListener("focus", () => {
@@ -181,6 +189,14 @@ export function init() {
     open();
   });
   input.addEventListener("input", () => {
+    // 手改或清空输入框 = 现在没有选中任何项目：select 也要跟着清掉，
+    // 否则提交时还会拿上一个项目去建任务，机器信息也会停在上一台。
+    if (chosenLabel && input.value !== chosenLabel) {
+      chosenLabel = "";
+      select.selectedIndex = -1;
+      setStatus(`共 ${items.length} 个项目，输入编号 / 名称 / 包名筛选`);
+      notify("");
+    }
     render(input.value);
     open();
   });

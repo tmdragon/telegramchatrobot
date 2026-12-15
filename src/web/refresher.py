@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 from datetime import datetime, timezone
 from typing import Any, Optional
 
@@ -16,8 +17,11 @@ from src.models.project import Mapping
 from src.sheets.mapping_repo import MappingRepo
 from src.sheets.repo import SheetRepo
 from src.store.db import Store
+from src.web import broadcast_dedup
 from src.web.cache import ProjectCache
 from src.web.change_queue import ChangeQueue
+
+log = logging.getLogger(__name__)
 
 
 class BackgroundRefresher:
@@ -79,6 +83,19 @@ class BackgroundRefresher:
         """
         self._previous[project.project_id] = project
         self.pending_changes.add(project)
+        # 记下观察到的状态：first_refresh 的去重靠它区分「重复」与「A→B→A 真回退」
+        broadcast_dedup.record_observed(project.project_id, project.status)
+
+    def sync_status_silently(self, project: Project) -> None:
+        """外部改了状态**并且已经另行通知**（如群指令回执）时调用。
+
+        只同步快照与待播队列，**不进队列、不播报**：否则下一次 refresh 的 diff
+        会把这次变化再当一次变更播一遍，同一个群里就会出现「回执 + 播报」两条。
+        """
+        self._previous[project.project_id] = project
+        # 队列里如果压着同一条变化（同一状态），摘掉；别的状态的变化不动
+        self.pending_changes.ack(project.project_id, status=project.status)
+        broadcast_dedup.record_observed(project.project_id, project.status)
 
     def rename_key(self, old_id: str, new_id: str) -> None:
         """把内存态里所有以 old_id 为键的地方换成 new_id。
@@ -140,9 +157,23 @@ class BackgroundRefresher:
         is_first_refresh = not self._initialized
         changes: list[Project] = []
 
+        # 软删除标记以库为准：每轮刷新都重新同步一次，标记不会被表格数据冲掉。
+        deleted_ids: set[str] = set()
+        try:
+            deleted_ids = self.store.list_deleted_project_ids()
+        except Exception:  # noqa: BLE001 —— 标记读不到就当没有，不能让刷新整体失败
+            log.warning("refresh: 读取已删除项目标记失败，本轮按未删除处理")
+        self.cache.set_deleted(deleted_ids)
+
         # fetch_all 是同步阻塞 —— 必须 to_thread
         try:
             projects = await asyncio.to_thread(self.sheet_repo.fetch_all, targets)
+            # 2026-12-09 线上事故：重启后第一次 refresh 原本**不计算变化**，重启期间
+            # 发生的状态变化/新项目会被永久吞掉（AAW-0385/0386 就是这么丢的）。
+            # 所以先在 hydrate 之前把库里持久化的状态抓下来当"旧状态"。
+            prev_states = {
+                p.project_id: self.store.get_project_state(p.project_id) for p in projects
+            }
             # SheetRepo 默认 status_changed_at = fetched_at（每次 rebuild dict 都重写）。
             # 用持久化的 project_state 表覆盖，让 status_changed_at 跨重启持续。
             self._hydrate_status_changed_at(projects)
@@ -150,7 +181,21 @@ class BackgroundRefresher:
 
             # 计算状态变化（在替换 cache 与 _previous 之前）
             new_index = {p.project_id: p for p in projects}
-            if not is_first_refresh:
+            if is_first_refresh:
+                # 第一次刷新：用库里的状态码当旧状态；库里没有记录 → 当新项目。
+                # 例外：**冷启动**（库里一条状态都没有）时仍然不算变化，
+                # 否则全新部署会把全部项目当成"新项目"播一遍。
+                known = [state for state in prev_states.values() if state is not None]
+                if known:
+                    for pid, new_p in new_index.items():
+                        new_code = new_p.status.value if new_p.status else None
+                        if new_code is None:
+                            # 状态识别不出来（例如表格里写了「测试」）→ 没法播报，跳过
+                            continue
+                        prev = prev_states.get(pid)
+                        if prev is None or prev[0] != new_code:
+                            changes.append(new_p)
+            else:
                 for pid, new_p in new_index.items():
                     old_p = self._previous.get(pid)
                     if old_p is None:
@@ -161,6 +206,31 @@ class BackgroundRefresher:
                         # SheetRepo 重建 dict 时都会被重写为 fetched_at，不能
                         # 拿来当 diff 信号）
                         changes.append(new_p)
+            if is_first_refresh:
+                # 2026-12-10（TTR-6546 / TTR-0677 双播）：**只加一层去重**，
+                # 不动上面「用库里 project_state 当旧状态」的判据 —— 2026-12-09 刚修过
+                # 它吞变化的问题（AAW-0385 / AAW-0386 因此丢过播报）。
+                # 本进程内已经成功播报过这条变化（且之后没观察到过别的状态）就跳过：
+                # 典型场景就是重启后、第一次 refresh 之前新建的项目 —— 它走
+                # 「新建项目即播报」已经播过一次，库里又没有 project_state 行。
+                changes = [
+                    p for p in changes
+                    if not broadcast_dedup.already_sent(p.project_id, p.status)
+                ]
+            # 已删除的项目不算状态变化：不进待播队列、不播报（删除/恢复本身也不发消息）。
+            if deleted_ids:
+                changes = [p for p in changes if p.project_id not in deleted_ids]
+            if changes:
+                log.info(
+                    "refresh: 检测到 %d 个状态变化（first_refresh=%s）：%s",
+                    len(changes), is_first_refresh,
+                    "、".join(p.project_id for p in changes[:20]),
+                )
+            # 记下本次观察到的状态。**必须放在上面的去重判定之后**：
+            # 先记的话，本次观察会把「播报之后又观察到过别的状态」这条线索冲掉，
+            # A→B→A 的真回退就会被误判成重复而漏播。
+            for p in projects:
+                broadcast_dedup.record_observed(p.project_id, p.status)
             # 变化进待播队列：_previous 会被这次 refresh 消费掉，
             # 光靠「跟上次比」找不回来，必须先存下来。
             for p in changes:

@@ -160,6 +160,15 @@ CREATE TABLE IF NOT EXISTS review_session (
   expires_at TEXT NOT NULL,
   revoked    INTEGER NOT NULL DEFAULT 0
 );
+
+-- 项目软删除标记：只打标记，不动 Google 表格里的行，也不清任何关联记录。
+-- 标记在这里而不是表格里，所以定时刷新 / 同步不会把它冲掉。
+CREATE TABLE IF NOT EXISTS project_deleted (
+  project_id  TEXT PRIMARY KEY,
+  deleted_at  TEXT NOT NULL,
+  deleted_by  TEXT,
+  source_page TEXT
+);
 """
 
 
@@ -355,6 +364,36 @@ class Store:
             )
             conn.commit()
 
+    # ---------- 彻底删除一条提审任务 ----------
+
+    def delete_failed_review_task(self, task_id: str) -> dict | None:
+        """彻底删除一条**仍是 failed** 的提审任务：任务、步骤、审批记录一起删。
+
+        - 审计表（review_audit）不动：留痕不删，「谁删的」也记在里面。
+        - 重试请求、构建记录在各自的 store 里，由调用方清。
+        - 任务不存在或状态不是 failed → 什么都不删，返回 None。判定与删除在同一个事务里，
+          避免「查的时候是 failed、删的时候 worker 已经把它领走」。
+
+        Returns: ``{"steps": n, "approvals": n}``；没删成返回 None。
+        """
+        with self._conn() as conn:
+            row = conn.execute(
+                "SELECT status FROM review_task WHERE task_id = ?", (task_id,)
+            ).fetchone()
+            if row is None or row["status"] != "failed":
+                return None
+            steps = conn.execute(
+                "SELECT COUNT(*) AS n FROM review_step WHERE task_id = ?", (task_id,)
+            ).fetchone()["n"]
+            approvals = conn.execute(
+                "SELECT COUNT(*) AS n FROM review_approval WHERE task_id = ?", (task_id,)
+            ).fetchone()["n"]
+            conn.execute("DELETE FROM review_step WHERE task_id = ?", (task_id,))
+            conn.execute("DELETE FROM review_approval WHERE task_id = ?", (task_id,))
+            conn.execute("DELETE FROM review_task WHERE task_id = ?", (task_id,))
+            conn.commit()
+        return {"steps": steps, "approvals": approvals}
+
     # ---------- 审批 ----------
 
     def create_review_approval(self, approval: ReviewApproval) -> None:
@@ -503,6 +542,46 @@ class Store:
                 "UPDATE review_session SET revoked = 1 WHERE session_id = ?", (session_id,)
             )
             conn.commit()
+
+    # ---------- 项目软删除标记 ----------
+    # 只在这里打标记：Google 表格里的行不动，映射 / 提审任务 / 播报记录 / hash 缓存都保留。
+    # 标记存在库里而不是表格里，所以定时刷新与同步不会把它冲掉。
+
+    def mark_project_deleted(
+        self,
+        project_id: str,
+        deleted_at: datetime,
+        deleted_by: str = "",
+        source_page: str = "",
+    ) -> None:
+        with self._conn() as conn:
+            conn.execute(
+                """INSERT OR REPLACE INTO project_deleted
+                   (project_id, deleted_at, deleted_by, source_page) VALUES (?, ?, ?, ?)""",
+                (project_id, deleted_at.isoformat(), deleted_by or None, source_page or None),
+            )
+            conn.commit()
+
+    def unmark_project_deleted(self, project_id: str) -> bool:
+        """恢复：摘掉标记。返回之前是否真的处于已删除状态。"""
+        with self._conn() as conn:
+            cur = conn.execute(
+                "DELETE FROM project_deleted WHERE project_id = ?", (project_id,)
+            )
+            conn.commit()
+        return cur.rowcount > 0
+
+    def is_project_deleted(self, project_id: str) -> bool:
+        with self._conn() as conn:
+            row = conn.execute(
+                "SELECT 1 FROM project_deleted WHERE project_id = ?", (project_id,)
+            ).fetchone()
+        return row is not None
+
+    def list_deleted_project_ids(self) -> set[str]:
+        with self._conn() as conn:
+            rows = conn.execute("SELECT project_id FROM project_deleted").fetchall()
+        return {row["project_id"] for row in rows}
 
     def save_sheet_snapshot(
         self,
@@ -719,6 +798,54 @@ class Store:
             if row["payment_changed_at"] else None
         )
         return (row["status_code"], sc_at, row["payment_code"], pc_at)
+
+    def find_unbroadcast_projects(self, limit: int = 200) -> list[dict]:
+        """**只读**：找出「状态变了但没有对应成功播报」的项目。
+
+        判据：`project_state` 里记录的当前状态，在 `broadcast_log` 里找不到
+        「同项目 + 同状态 + 成功」的记录。2026-12-09 的 AAW-0385/0386 就是这种
+        欠账（新建项目不播报 + 重启后第一次 refresh 吞变化）。
+
+        两边的状态码都先过一遍 :func:`src.models.status.normalize`：历史上
+        `broadcast_log.status_code` 有存枚举值（CLIENT_REVIEW）的，也有存中文
+        展示名（对方验收中）的，不归一化会把播过的项目误判成欠账。
+
+        只读查询，不改任何数据。
+        """
+        from src.models.status import normalize
+
+        def _code(value: str | None) -> str | None:
+            if not value:
+                return None
+            code = normalize(value)
+            return getattr(code, "value", code)
+
+        with self._conn() as conn:
+            states = conn.execute(
+                "SELECT project_id, status_code, status_changed_at FROM project_state"
+            ).fetchall()
+            sent = conn.execute(
+                "SELECT project_id, status_code FROM broadcast_log WHERE success = 1"
+            ).fetchall()
+
+        covered: dict[str, set[str | None]] = {}
+        for row in sent:
+            covered.setdefault(row["project_id"], set()).add(_code(row["status_code"]))
+
+        out: list[dict] = []
+        for row in states:
+            code = _code(row["status_code"])
+            if code is None:
+                continue                      # 状态识别不出来的不算欠账
+            if code in covered.get(row["project_id"], set()):
+                continue
+            out.append({
+                "project_id": row["project_id"],
+                "status_code": row["status_code"],
+                "status_changed_at": row["status_changed_at"],
+            })
+        out.sort(key=lambda item: item["status_changed_at"] or "", reverse=True)
+        return out[: int(limit)]
 
     def upsert_project_state(
         self,

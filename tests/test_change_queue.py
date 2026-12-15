@@ -34,6 +34,8 @@ def _refresher(cache=None) -> BackgroundRefresher:
     mapping_repo = MagicMock()
     mapping_repo.load_all = MagicMock(return_value=[])
     store = MagicMock()
+    # 冷启动：库里没有持久化状态 → 第一次 refresh 只建基线（见 refresher 的冷启动判断）
+    store.get_project_state = MagicMock(return_value=None)
     cfg = MagicMock()
     cfg.spreadsheets = [MagicMock(id="ss1", name="项目主表")]
     return BackgroundRefresher(sheet_repo, mapping_repo, store, cfg, cache or ProjectCache())
@@ -70,13 +72,23 @@ def test_change_queue_add_take_ack_requeue():
     assert q.peek() == [p]
 
 
-def test_change_queue_same_project_keeps_latest():
+def test_change_queue_same_project_keeps_every_change():
+    """同一项目一轮内多次变化**都保留**（2026-12-09 之前只留最新一条）。"""
     q = ChangeQueue()
     old = _project("PRJ-001", StatusCode.MAKING)
     new = _project("PRJ-001", StatusCode.PUBLISHED)
     q.add(old)
     q.add(new)
-    assert q.peek() == [new]
+    assert [p.status for p in q.peek()] == [StatusCode.MAKING, StatusCode.PUBLISHED]
+    assert len(q) == 2
+
+    # 紧邻的同状态重复入队只留一条（同一件事被检测了两遍）
+    q.add(_project("PRJ-001", StatusCode.PUBLISHED))
+    assert len(q) == 2
+
+    # 只摘掉其中一条
+    q.ack("PRJ-001", status=StatusCode.MAKING)
+    assert [p.status for p in q.peek()] == [StatusCode.PUBLISHED]
 
 
 # ---------- refresher 集成 ----------

@@ -4,14 +4,25 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Review login</title>
+  {# 站点没有 favicon：不声明的话浏览器每次都去请求 /favicon.ico，控制台一条 404。 #}
+  <link rel="icon" href="data:," />
+  <link rel="stylesheet" href="/static/css/app.css?v={{ asset_version }}" />
 </head>
-<body>
-  <main>
-    <h1>Review login</h1>
+<body class="login-body">
+  <main class="login-card">
+    <h1 class="login-card__title">Review login</h1>
+    <p class="login-card__hint">提审工作台与 VPS 管理需要登录；密钥只用于本次会话。</p>
     <form action="/review/login" method="post">
-      <label>Access key <input type="password" name="key" required autocomplete="current-password"></label>
-      <label>操作人（可选，用于审批与审计留痕） <input type="text" name="actor" maxlength="50" autocomplete="off"></label>
-      <button type="submit">Sign in</button>
+      <input type="hidden" name="next" value="{{ next or '/review' }}">
+      <div class="form-row">
+        <label class="form-row__label" for="login-key">Access key</label>
+        <input id="login-key" type="password" name="key" required autocomplete="current-password">
+      </div>
+      <div class="form-row">
+        <label class="form-row__label" for="login-actor">操作人（可选，用于审批与审计留痕）</label>
+        <input id="login-actor" type="text" name="actor" maxlength="50" autocomplete="off">
+      </div>
+      <button type="submit" class="btn btn--primary">Sign in</button>
     </form>
   </main>
 </body>

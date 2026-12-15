@@ -174,3 +174,21 @@ def describe_access(value: Any, now: Optional[datetime] = None) -> dict:
     if seconds_left <= ACCESS_WARNING_SECONDS:
         return _badge("soon", f"即将过期 · 剩 {humanize_duration(seconds_left)}", "", seconds_left)
     return _badge("ok", f"有效期剩 {humanize_duration(seconds_left)}", "", seconds_left)
+
+def access_password_problem(raw: Any) -> str | None:
+    """访问密码字段能不能直接用；能用返回 ``None``，不能用返回**一句不含明文的原因**。
+
+    2026-12-13 的 VPS-009 就是反例：机器表里的访问密码是 ``<6位密码>链接状态：生效中``——
+    粘贴分享内容时把面板上的状态文字一起带进来了。worker 把它整段当密码敲进面板，
+    面板不放行，任务白等两分钟才以「没等到远程桌面」失败。
+
+    这里**不做猜测性清洗**（自动截前几位有可能截出另一个错密码），只判定并给出可执行的提示。
+    """
+    if not isinstance(raw, str) or not raw.strip():
+        return "是空的"
+    text = raw.strip()
+    if not text.isascii():
+        return "里面混进了中文等非 ASCII 文字（多半是把面板上的状态说明一起粘进来了）"
+    if any(ch.isspace() for ch in text):
+        return "里面混进了空格分隔的多余文字（只该填密码本身）"
+    return None

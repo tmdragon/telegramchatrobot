@@ -11,6 +11,7 @@
 from __future__ import annotations
 
 import asyncio
+import inspect
 import logging
 from datetime import datetime, timezone
 from typing import Optional
@@ -18,6 +19,7 @@ from typing import Optional
 from src.bot.notify_templates import (
     render_ad_conflict_alert,
     render_gp_notify_alert,
+    render_status_write_alert,
     render_unmatched_alert,
 )
 
@@ -26,6 +28,24 @@ log = logging.getLogger(__name__)
 ALERT_PREFIX_UNMATCHED = "alert:unmatched:"
 ALERT_PREFIX_AD_CONFLICT = "alert:ad-conflict:"
 ALERT_PREFIX_GP_NOTIFY = "alert:gp-notify:"
+ALERT_PREFIX_STATUS_WRITE = "alert:status-write:"
+ALERT_PREFIX_BOT = "alert:bot:"
+
+
+async def send_admin_alert(app, text: str, *, key: str = "") -> list[str]:
+    """通用管理员告警（**纯文本入参**）：走 :func:`admin_targets`（管理群优先、回退私聊）+ 去重。
+
+    群指令「测试通过」链路（写状态失败 / 发起构建失败 / 构建成功但状态没写回）都用它。
+    与 :func:`send_alert` 的区别：``send_alert`` 的调用方（notify_templates 渲染出来的
+    模板）**自己已经转义过**，所以那边直送；这里入参是随手拼的纯文本，必须在这里转义 ——
+    ``BotService.send_message`` 强制 ``parse_mode="MarkdownV2"``，不转义整条会被 Telegram
+    拒收（2026-12-09 实测三条告警全部 delivered=[]）。
+    """
+    from src.bot.templates import escape_markdown_v2
+
+    # 先转义反斜杠本身（否则告警里带路径/转义序列时会出现 `\b` 这种非法转义），再转义保留字符。
+    safe = escape_markdown_v2((text or "").replace("\\", "\\\\"))
+    return await _send_alert(app, safe, key=key or (ALERT_PREFIX_BOT + text[:120]))
 
 
 def admin_targets(app) -> list[str]:
@@ -45,6 +65,11 @@ def admin_targets(app) -> list[str]:
         if admin_chat_id and int(admin_chat_id) > 0:
             targets.append(str(admin_chat_id))
     return targets
+
+
+async def send_alert(app, text: str, *, key: str) -> list[str]:
+    """告警通道的公开入口：别的模块（如包名校验）复用同一条管理员群通道。"""
+    return await _send_alert(app, text, key=key)
 
 
 async def _send_alert(app, text: str, *, key: str) -> list[str]:
@@ -75,7 +100,12 @@ async def _send_alert(app, text: str, *, key: str) -> list[str]:
         ok = False
         error: Optional[str] = None
         try:
-            await bot_service.send_message(chat_id, text)
+            resilient = getattr(bot_service, "send_message_resilient", None)
+            # 只有真的异步方法才用降级通道；MagicMock 自动生成的属性不是协程函数。
+            if inspect.iscoroutinefunction(resilient):
+                await resilient(chat_id, text)
+            else:
+                await bot_service.send_message(chat_id, text)
             sent.append(chat_id)
             ok = True
         except Exception as e:  # noqa: BLE001
@@ -139,5 +169,26 @@ async def alert_gp_notify_failed(app, *, project_id: str, error: str, now=None) 
     text = render_gp_notify_alert(project_id=project_id, error=error, now=now)
     key = ALERT_PREFIX_GP_NOTIFY + "|".join(
         str(x or "") for x in (project_id, error)
+    )
+    return await _send_alert(app, text, key=key)
+
+
+async def alert_status_write_failed(
+    app, *, project_id: str, target_status: str, error: str, actor: str, now=None
+) -> list[str]:
+    """项目状态写回表格失败 → 告警管理员群。返回送达的 chat_id。
+
+    主流程（通知已发 / 提审在跑）不受影响，这只是提醒去表格里手工补状态。
+    """
+    now = now or datetime.now(timezone.utc)
+    text = render_status_write_alert(
+        project_id=project_id,
+        target_status=target_status,
+        error=error,
+        actor=actor,
+        now=now,
+    )
+    key = ALERT_PREFIX_STATUS_WRITE + "|".join(
+        str(x or "") for x in (project_id, target_status, actor)
     )
     return await _send_alert(app, text, key=key)

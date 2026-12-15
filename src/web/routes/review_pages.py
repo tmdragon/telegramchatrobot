@@ -12,6 +12,7 @@ from src.web.review_auth import (
     create_session,
     sanitize_actor,
 )
+from src.web.review_progress import build_progress
 
 router = APIRouter()
 
@@ -71,7 +72,7 @@ def review_login_page(request: Request):
     return request.app.state.templates.TemplateResponse(
         request=request,
         name="review_login.html",
-        context={},
+        context={"next": request.query_params.get("next", "/review")},
     )
 
 
@@ -95,7 +96,11 @@ async def review_login(request: Request):
     limiter.reset(client_key)
     # 会话 cookie 只存 session id；密钥本身不再写进浏览器。
     session = create_session(request.app.state.store, sanitize_actor(form.get("actor")))
-    response = RedirectResponse("/review", status_code=303)
+    # 登录后回到原来想去的页面（只接受站内相对路径，避免变成开放跳转）。
+    next_path = form.get("next") or request.query_params.get("next") or "/review"
+    if not (isinstance(next_path, str) and next_path.startswith("/") and not next_path.startswith("//")):
+        next_path = "/review"
+    response = RedirectResponse(next_path, status_code=303)
     response.set_cookie(
         SESSION_COOKIE,
         session.session_id,
@@ -137,6 +142,15 @@ def review_workflow_page(request: Request):
         }
         for task in tasks[:5]
     ]
+    # 进度卡片：第一屏就能看到「进行到哪一步 / 哪些完成 / 哪些等人工」。
+    retry_store = getattr(app.state, "review_retry_store", None)
+    progress = []
+    for item in details:
+        view = build_progress(item["task"], item["steps"])
+        view["retry_pending"] = bool(
+            retry_store is not None and retry_store.get(item["task"].task_id) is not None
+        )
+        progress.append(view)
     return app.state.templates.TemplateResponse(
         request=request,
         name="review_workflow.html",
@@ -147,5 +161,6 @@ def review_workflow_page(request: Request):
             "artifacts": _artifact_rows(cache) if cache else [],
             "tasks": tasks[:20],
             "details": details,
+            "progress": progress,
         },
     )

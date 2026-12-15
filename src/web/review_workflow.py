@@ -6,6 +6,7 @@ import uuid
 from datetime import datetime, timezone
 
 from src.models.review import (
+    REVIEW_TASK_IN_FLIGHT_STATUSES,
     REVIEW_TASK_TERMINAL_STATUSES,
     ReviewApproval,
     ReviewAudit,
@@ -19,6 +20,20 @@ from src.store.db import Store
 from src.web.cache import ProjectCache
 
 VPS_LABEL = "项目 VPS"
+
+
+def _machine_expired(machine: dict) -> bool:
+    """机器的分享链接是否**明确**已过期（没写有效期 = 未知，不拦）。"""
+    raw = machine.get("expires_at")
+    if not raw:
+        return False
+    try:
+        expires = datetime.fromisoformat(raw)
+    except ValueError:
+        return False
+    if expires.tzinfo is None:
+        expires = expires.replace(tzinfo=timezone.utc)
+    return datetime.now(timezone.utc) >= expires
 
 
 class ReviewWorkflowError(Exception):
@@ -42,9 +57,11 @@ def publish_idempotency_key(
 
 
 class ReviewWorkflow:
-    def __init__(self, store: Store, cache: ProjectCache):
+    def __init__(self, store: Store, cache: ProjectCache, machines=None):
         self.store = store
         self.cache = cache
+        # VPS 机器表（唯一来源）。None = 没接，退回读表格里的 vps_info 列。
+        self.machines = machines
 
     # ---------- 既有 prepare 流程（VPS 改由项目数据提供） ----------
 
@@ -56,26 +73,55 @@ class ReviewWorkflow:
         project = self.cache.get(project_id)
         if project is None:
             raise ReviewWorkflowError(404, f"project {project_id} not found")
-        configured = [
-            field
-            for sheet in project.sheets
-            for field in sheet.fields
-            if field.recognized_as == "vps_info" and str(field.value or "").strip()
+        # 机器表是唯一来源：项目必须**恰好绑定一台**可用机器。
+        if self.machines is not None:
+            bound = [
+                m for m in self.machines.machines_of_project(project_id)
+                if m and m["enabled"] and not m["deleted"]
+            ]
+            if len(bound) != 1:
+                raise ReviewWorkflowError(
+                    409, "project must be bound to exactly one VPS machine (see /vps)"
+                )
+            machine = bound[0]
+            if _machine_expired(machine):
+                raise ReviewWorkflowError(
+                    409, "VPS share link has expired; update it in VPS 管理"
+                )
+            vps_id = machine["machine_id"]
+        else:
+            # 兼容：没接机器表时仍按表格里的 vps_info 列判定（老部署/单测）。
+            configured = [
+                field
+                for sheet in project.sheets
+                for field in sheet.fields
+                if field.recognized_as == "vps_info" and str(field.value or "").strip()
+            ]
+            if len(configured) != 1:
+                raise ReviewWorkflowError(409, "project must have exactly one configured VPS")
+            field = configured[0]
+            if self._vps_share_link_expired(field.value):
+                raise ReviewWorkflowError(
+                    409, "VPS share link has expired; update vps_info in the project sheet"
+                )
+            identity = f"{project_id}:{field.name}:{field.column_index}"
+            vps_id = "vps-" + hashlib.sha256(identity.encode("utf-8")).hexdigest()[:24]
+        # 已有任务在跑就不要再排一条：同一台 VPS 跑两遍没有意义。
+        # 已经有「排队中」（零步骤 + waiting_human）的任务则直接复用它 —— 重复点
+        # 「创建任务」不该堆出一串任务。
+        # 同项目已有任务在跑时**不拦**：新任务照样建出来排队，等前一条跑完由 worker
+        # 自动领取（worker 的领取规则是「同项目有任务正在跑才跳过」）。
+        existing = self.store.list_review_tasks(project_id)
+        pending = [
+            other
+            for other in existing
+            if other.status == "waiting_human"
+            and not self.store.list_review_steps(other.task_id)
         ]
-        if len(configured) != 1:
-            raise ReviewWorkflowError(409, "project must have exactly one configured VPS")
-        field = configured[0]
-        # 分享链接过期了远程桌面就打不开，任务建了也没法推进：直接拦住，让人去表格里换一条。
-        # 只拦"明确已过期"；没写有效期（未知）不拦，单元格不完整也不拦——那两种情况由
-        # 详情页徽章提示，不在这里扩大拦截面。异常信息不回显单元格内容。
-        if self._vps_share_link_expired(field.value):
-            raise ReviewWorkflowError(
-                409, "VPS share link has expired; update vps_info in the project sheet"
-            )
-        # vps_id 只依赖项目、列名和列号：行号会随表内插行变化，用它会让历史任务的引用失效。
-        identity = f"{project_id}:{field.name}:{field.column_index}"
-        vps_id = "vps-" + hashlib.sha256(identity.encode("utf-8")).hexdigest()[:24]
-        # host 留空：凭据只留在项目数据里，不复制进 review_vps。
+        if pending:
+            pending.sort(key=lambda task: task.created_at)
+            return pending[0]
+        # host 留空：凭据只留在机器表 / 项目数据里，不复制进 review_vps。
         self.store.save_review_vps(ReviewVps(vps_id, VPS_LABEL, "", project_id, True))
         now = datetime.now(timezone.utc)
         task = ReviewTask(str(uuid.uuid4()), project_id, vps_id, "waiting_human", source, now, now)
@@ -91,6 +137,17 @@ class ReviewWorkflow:
             return is_expired(parse_vps_info(value)) is True
         except VpsInfoError:
             return False
+
+    def has_in_flight_task(self, project_id: str, *, exclude_task_id: str | None = None) -> bool:
+        """该项目是否有任务正在跑（worker 在处理 / 在等构建结果或审批）。
+
+        用来告诉调用方「刚建的任务是排队等前一条」，而不是让人以为创建失败。
+        """
+        return any(
+            other.task_id != exclude_task_id
+            and other.status in REVIEW_TASK_IN_FLIGHT_STATUSES
+            for other in self.store.list_review_tasks(project_id)
+        )
 
     def get_task(self, task_id: str) -> ReviewTask | None:
         return self.store.get_review_task(task_id)
@@ -169,6 +226,70 @@ class ReviewWorkflow:
         return task
 
     # ---------- 步骤 ----------
+
+    def reset_failed_steps(
+        self,
+        task_id: str,
+        actor: str,
+        actor_id: str | None = None,
+        request_id: str | None = None,
+    ) -> list[str]:
+        """把任务里所有「没完成」的步骤拨回可继续执行的状态，返回被重置的 step_key。
+
+        只允许对 ``failed`` 任务调用。已 ``succeeded`` / ``skipped`` 的步骤**不动**
+        （它们是终点态，不能也不该回退）—— 重试因此是「从失败那一步接着跑」，
+        不会重跑已经完成的步骤。
+
+        Raises:
+            ReviewWorkflowError: 任务不是 failed / 没有未完成步骤 / 还有步骤在 running。
+        """
+        task = self.store.get_review_task(task_id)
+        if task is None:
+            raise ReviewWorkflowError(404, "task not found")
+        if task.status != "failed":
+            raise ReviewWorkflowError(409, f"only failed tasks can be retried (task is {task.status})")
+        steps = sorted(self.store.list_review_steps(task_id), key=lambda s: (s.seq, s.step_id))
+        incomplete = [s for s in steps if s.status not in ("succeeded", "skipped")]
+        if not incomplete:
+            raise ReviewWorkflowError(409, "task has no incomplete step to retry")
+        running = [s.step_key for s in incomplete if s.status == "running"]
+        if running:
+            raise ReviewWorkflowError(409, f"step still running: {', '.join(running)}")
+        reset: list[str] = []
+        for step in incomplete:
+            if step.status == "pending":
+                continue  # 本来就是待执行，不用动
+            # failed / awaiting_build / awaiting_approval / blocked_human → ready 都合法
+            self.update_step(step.step_id, "ready", actor, actor_id, request_id=request_id)
+            reset.append(step.step_key)
+        return reset
+
+    def fill_artifact(
+        self,
+        task_id: str,
+        *,
+        artifact_sha256: str | None = None,
+        version_code: int | None = None,
+        actor: str = "",
+        actor_id: str | None = None,
+        request_id: str | None = None,
+    ) -> ReviewTask:
+        """把构建产物的权威信息填回任务（不改状态）。
+
+        下载链接是凭据，**不写进任务**——只落 sha256 与版本号。
+        """
+        task = self.store.get_review_task(task_id)
+        if task is None:
+            raise ReviewWorkflowError(404, "task not found")
+        if artifact_sha256 is not None:
+            task.artifact_sha256 = artifact_sha256
+        if version_code is not None:
+            task.version_code = version_code
+        task.updated_at = datetime.now(timezone.utc)
+        self.store.update_review_task(task)
+        self._audit(task_id, None, actor, "task_artifact_filled", actor_id,
+                    after=f"version_code={task.version_code}", request_id=request_id)
+        return task
 
     def plan_steps(
         self,

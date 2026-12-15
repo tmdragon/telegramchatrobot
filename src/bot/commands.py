@@ -77,6 +77,15 @@ HELP_ADMIN = (
     "*🆔 `/chatid`*\n"
     "  显示当前 chat 的 ID（私聊或群）\n"
     "  用途：配置 admin_broadcast_chats 时需要群 ID\n\n"
+    "*✅ `/测试通过 <项目编号>`*\n"
+    "  在**客户群**里直接发这条指令：状态改成「等待AAB包」，同时向打包服务器发起打 AAB\n"
+    "  例：`/测试通过 PB-0596`；编号可以模糊写（`pb-0596`、`PB0596` 都算同一个）\n"
+    "  ⚠ 只对当前状态是「对方验收中」的包生效；其它状态会被拒绝并提示当前状态，状态不会改动\n"
+    "  AAB 打出来之后，状态会自动改成「等待提审」并播报到关联的客户群\n"
+    "  只在你本人的账号（@zhuangtailianghao）发的时候生效；其他人发的一律忽略，不会回任何消息\n"
+    "  只在**本群关联**的项目里找：命中多个会列出候选让你重发，命中 0 个会提示本群没有\n"
+    "  成功后同群回一条回执（编号 / 原状态 / 新状态 / 是否已发起打 AAB）\n"
+    "  也支持 `测试通过 PB-0596`、`@prjManager_bot 测试通过 PB-0596`、`/测试通过@prjManager_bot PB-0596`\n\n"
     "*❓ `/help`*\n"
     "  显示本帮助"
 )
@@ -420,11 +429,16 @@ async def info_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
 
     # 2) 提取字段(从 sheets[*].fields[*].recognized_as 找)
     # 每个 recognized_as 取第一个非空值
-    found: dict[str, str] = {}
-    for sv in p.sheets:
-        for f in sv.fields:
-            if f.recognized_as and f.value and f.recognized_as not in found:
-                found[f.recognized_as] = str(f.value).strip()
+    # 2) 提取字段 + 渲染:与「已上架后自动发送投放信息」共用同一套逻辑
+    #    (src/bot/delivery_info.py),避免两条链路的字段/格式漂移。
+    from src.bot.delivery_info import (
+        collect_fields,
+        missing_fields,
+        render_delivery_info,
+        render_missing_message,
+    )
+
+    found = collect_fields(p)
 
     # 2.5) 控制点:只服务于已上架(PUBLISHED)项目。
     # 其他状态(制作中/已下架/未知)不返回投放参数,
@@ -440,50 +454,15 @@ async def info_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         )
         return
 
-    # 期望字段(显示用中文标签)
-    expected = [
-        ("project_id", "项目编号"),
-        ("package_name", "包名"),
-        ("class_name", "类名"),
-        ("sha1", "SHA-1"),
-        ("sha256", "SHA-256"),
-        ("hash_value", "hash值"),
-        ("privacy_policy", "隐私政策"),
-        ("store_url", "投放地址"),
-    ]
-    missing = [(key, label) for key, label in expected if key not in found or not found[key]]
+    # 期望字段与渲染都在 delivery_info 里(手动 /info 与自动发送共用)
+    missing = missing_fields(found)
 
     if missing:
-        missing_labels = ", ".join(label for _, label in missing)
-        await _reply_plain(
-            update,
-            f"{p.project_id} 项目投放信息提取失败\n"
-            f"缺失 {missing_labels} 信息，请补充",
-        )
+        await _reply_plain(update, render_missing_message(p.project_id, missing))
         return
 
-    # 3) 渲染(对齐:用户给的格式里,"包       名" 中间 7 空格,对应 "项目编号" 4 字符 → 间距匹配 4 字符)
-    # SHA-256: 用 ":" 后无空格,跟其他 label 后 ":" 不一致(用户原样)
-    labels = [
-        ("项目编号:", found["project_id"]),
-        ("包       名:", found["package_name"]),
-        ("类       名:", found["class_name"]),
-        ("SHA-1    :", found["sha1"]),
-        ("SHA-256:", found["sha256"]),
-        ("hash值   :", found["hash_value"]),
-        ("隐私政策:", found["privacy_policy"]),
-        ("投放地址:", found["store_url"]),
-    ]
-    sep = "--------------------" + f"{p.project_id}项目投放信息如下" + "--------------------"
-    footer = "----------------------------------------------------------"
-    lines = [sep]
-    for key, value in labels:
-        lines.append(f"{key}{value}")
-    lines.append(footer)
-    # 用 _reply_plain(纯文本)而不是 _reply(MarkdownV2)
-    # 因为字段值里的 . (在 SHA-1: A1:83:FC:CE:B0:...) 是 MarkdownV2 保留字符,
-    # 会让 parse_mode 解析失败导致消息发不出去。
-    await _reply_plain(update, "\n".join(lines))
+    # 渲染纯文本(不是 MarkdownV2):字段值里的 . ( 等是保留字符,带 parse_mode 会被拒收
+    await _reply_plain(update, render_delivery_info(p.project_id, found))
 
 
 async def settle_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -574,5 +553,14 @@ def register_handlers(
     app.add_handler(MessageHandler(
         filters.Regex(r"^/结算(@\w+)?(\s|$)") & ~filters.COMMAND,
         settle_cmd,
+    ))
+    # 「测试通过」是中文指令：CommandHandler 不支持非 ASCII，用 MessageHandler + 正则。
+    # 注意这里**不能**加 `& ~filters.COMMAND`：斜杠写法（/测试通过 …）必须能进来，
+    # 而 COMMAND 过滤器会把斜杠开头的消息滤掉（2026-12-09 用户实测踩过）。
+    from src.bot.status_command import test_pass_cmd
+
+    app.add_handler(MessageHandler(
+        filters.Regex(r"^\s*(?:@\S+\s+)*/?测试通过"),
+        test_pass_cmd,
     ))
     app.add_handler(MessageHandler(filters.ALL & ~filters.COMMAND, _record_user_id))

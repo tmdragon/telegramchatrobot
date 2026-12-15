@@ -4,40 +4,19 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>{% block title %}checkGPRobot{% endblock %}</title>
-  <link rel="stylesheet" href="/static/css/app.css" />
+  {# 站点没有 favicon：不声明的话浏览器每次都去请求 /favicon.ico，控制台一条 404。 #}
+  <link rel="icon" href="data:," />
+  <link rel="stylesheet" href="/static/css/app.css?v={{ asset_version }}" />
+  <script>
+    // 在 /shell 外壳的 iframe 里打开时，外壳自己提供侧边栏与顶部状态栏，
+    // 页面自己那份要藏掉（见 app.css 的 .is-framed）。
+    // 放 head 里同步执行：避免先画出侧边栏再消失。
+    if (window.self !== window.top) document.documentElement.classList.add("is-framed");
+  </script>
   <script type="module" src="/static/js/page-bootstrap.js" defer></script>
 </head>
 <body data-page="{{ page_name or 'overview' }}">
-  <aside class="sidebar" aria-label="主导航">
-    <div class="sidebar__brand">📦 checkGPRobot</div>
-    <nav class="sidebar__nav">
-      <a href="/" class="sidebar__link" data-page-target="overview">
-        <span class="sidebar__icon">📋</span>
-        <span class="sidebar__label">项目总览</span>
-      </a>
-      <a href="/groups" class="sidebar__link" data-page-target="groups">
-        <span class="sidebar__icon">📡</span>
-        <span class="sidebar__label">群映射</span>
-      </a>
-      <a href="/mappings" class="sidebar__link" data-page-target="mappings">
-        <span class="sidebar__icon">🔗</span>
-        <span class="sidebar__label">映射管理</span>
-      </a>
-      <a href="/online" class="sidebar__link" data-page-target="online">
-        <span class="sidebar__icon">📡</span>
-        <span class="sidebar__label">在架监控</span>
-      </a>
-      <a href="/review" class="sidebar__link" data-page-target="review">
-        <span class="sidebar__icon">📝</span>
-        <span class="sidebar__label">提审工作台</span>
-      </a>
-      <a href="/settings" class="sidebar__link" data-page-target="settings">
-        <span class="sidebar__icon">⚙️</span>
-        <span class="sidebar__label">设置</span>
-      </a>
-    </nav>
-    <div class="sidebar__footer">v1 · 本地管理</div>
-  </aside>
+  {% include "partials/_sidebar.html" %}
 
   <div class="main">
     {% include "partials/_status_bar.html" %}

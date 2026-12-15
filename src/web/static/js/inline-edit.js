@@ -158,6 +158,12 @@ async function _enterEdit(cell) {
   const isSecret = _isSecretCell(cell);
   let initialText = maskedText;
 
+  // 「hash值」手工补录行：显示层可能是空值占位「—」，编辑初值取表格原值（tr[data-original]），
+  // 否则会把占位符「—」带进输入框、存进去就成了一格脏数据。
+  if (cell.dataset.manualHash === "true" && tr) {
+    initialText = tr.getAttribute(ORIGINAL_KEY) || "";
+  }
+
   if (isSecret) {
     // 敏感字段：原值不在页面里，点开才去后端取；取不到就不进编辑态。
     cell.dataset.maskedText = maskedText;

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import re
 import uuid
+from datetime import datetime, timezone
 
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel
@@ -170,10 +171,17 @@ def list_vps(request: Request, project_id: str | None = None):
 @router.post("/tasks", status_code=201)
 async def start_task(request: Request):
     body = await _request_data(request, TaskBody)
+    workflow = _workflow(request)
     try:
-        return _task_json(_workflow(request).start_task(body.project_id, body.source))
+        task = workflow.start_task(body.project_id, body.source)
     except ReviewWorkflowError as exc:
         raise HTTPException(status_code=exc.status_code, detail=exc.detail)
+    payload = _task_json(task)
+    # 同项目还有任务在跑 → 这条是排队等前一条；不是失败，调用方要能说出来。
+    payload["queued"] = workflow.has_in_flight_task(
+        task.project_id, exclude_task_id=task.task_id
+    )
+    return payload
 
 
 @router.get("/tasks")
@@ -190,6 +198,67 @@ def get_task(request: Request, task_id: str):
     if task is None:
         raise HTTPException(status_code=404, detail="task not found")
     return _task_json(task)
+
+
+@router.post("/tasks/{task_id}/retry")
+async def retry_task(request: Request, task_id: str):
+    """从失败那一步重试：保留已完成的步骤，只把没完成的步骤拨回可继续执行的状态。
+
+    只对 ``failed`` 任务有效；重试请求落库，由 worker 领取后接着跑。
+    **不会自动重试** —— 只有人点了才重试（失败原因可能是对方缺授权，自动重试只会反复刷 403）。
+    """
+    actor, actor_id = _identity(request)
+    workflow = _workflow(request)
+    retries = getattr(request.app.state, "review_retry_store", None)
+    if retries is None:
+        raise HTTPException(status_code=503, detail="retry store not configured")
+    try:
+        reset = workflow.reset_failed_steps(task_id, actor, actor_id, _request_id(request))
+    except ReviewWorkflowError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail)
+    retries.request(task_id, actor_id or actor)
+    return {"ok": True, "task_id": task_id, "retry_from": reset[0] if reset else None,
+            "reset_steps": reset}
+
+
+@router.post("/tasks/{task_id}/delete")
+async def delete_task(request: Request, task_id: str):
+    """彻底删除一条**失败**的提审任务：任务、步骤、重试记录一起删，删了找不回。
+
+    只删这条任务自己的记录：项目、机器绑定、Google 表格都不动，也不发任何 Telegram、
+    不触发状态变更播报。审计留一条 ``review_task_deleted``（谁、何时、哪个项目）。
+
+    非 failed 状态 → 409；未知任务 → 404。
+    """
+    actor, actor_id = _identity(request)
+    store = request.app.state.store
+    task = store.get_review_task(task_id)
+    if task is None:
+        raise HTTPException(status_code=404, detail="task not found")
+    removed = store.delete_failed_review_task(task_id)
+    if removed is None:
+        # 判定与删除是同一个事务：这里说明任务在两次查询之间变了（或本来就不是 failed）。
+        current = store.get_review_task(task_id)
+        if current is None:
+            raise HTTPException(status_code=404, detail="task not found")
+        raise HTTPException(
+            status_code=409,
+            detail=f"只有失败的任务可以删除（当前状态：{current.status}）",
+        )
+    retries = getattr(request.app.state, "review_retry_store", None)
+    if retries is not None:
+        retries.clear(task_id)
+    builds = getattr(request.app.state, "review_build_store", None)
+    if builds is not None:
+        builds.delete(task_id)
+    store.append_review_audit(ReviewAudit(
+        str(uuid.uuid4()), task_id, actor, "review_task_deleted",
+        datetime.now(timezone.utc), actor_id=actor_id,
+        before=task.status, after=f"project={task.project_id}",
+        request_id=_request_id(request),
+    ))
+    return {"ok": True, "task_id": task_id, "project_id": task.project_id,
+            "removed": removed}
 
 
 # ---------- 发布任务（幂等） ----------

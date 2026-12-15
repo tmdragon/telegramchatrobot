@@ -3,6 +3,15 @@
 // 其他模块（auto-refresh / inline-edit）emit 与 listen。
 
 const bus = new EventTarget();
+
+/** 通知外壳（/shell）：页面自己的状态栏在壳里是藏着的，错误计数要透出去。 */
+function _notifyShell() {
+  if (typeof document === "undefined") return;
+  document.dispatchEvent(new CustomEvent("cgr:errors-changed", {
+    detail: { count: errors.count, recent: errors.recent },
+  }));
+}
+
 const errors = {
   _count: 0,
   _recent: [],
@@ -12,11 +21,13 @@ const errors = {
     if (this._recent.length > 5) this._recent.length = 5;
     _renderErrorBadge();
     bus.dispatchEvent(new CustomEvent("refresh:error", { detail: { reason } }));
+    _notifyShell();
   },
   clear() {
     this._count = 0;
     this._recent = [];
     _renderErrorBadge();
+    _notifyShell();
   },
   get count() { return this._count; },
   get recent() { return this._recent.slice(); },
@@ -57,6 +68,11 @@ function _updateLastRefresh() {
 }
 
 export function mount(rootSelector = "#status-bar") {
+  // 外壳（/shell）里页面自带的状态栏被藏起来，壳要显示错误计数：
+  // 给它一个只读查询口（不暴露可写的 errors 对象）。
+  if (typeof window !== "undefined") {
+    window.__cgrErrorState = () => ({ count: errors.count, recent: errors.recent });
+  }
   const root = document.querySelector(rootSelector);
   if (!root) {
     console.warn("status-bar root not found:", rootSelector);

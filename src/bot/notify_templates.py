@@ -16,6 +16,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Optional
 
+from src.bot.markdown_links import render_url_value
 from src.bot.templates import DISPLAY_TZ, escape_code_entity, escape_markdown_v2
 
 MACHINE_DONE = "✅ 已完成"
@@ -56,13 +57,12 @@ def render_notify_message(
     name = escape_markdown_v2(project_name or "（未命名）")
     pid = escape_code_entity(project_id)
     pkg = escape_code_entity(package_name or "—")
-    url = escape_code_entity(apk_url or "—")
     ad = escape_code_entity(ad_info or "—")
 
     lines = [
         f"📦 *`{pid}` {name}*",
         f"▸ 包名：`{pkg}`",
-        f"▸ APK 下载地址：`{url}`",
+        f"▸ APK 下载地址：{render_url_value(apk_url)}",
         f"▸ AD 信息：`{ad}`",
         f"▸ 机器配置：{machine_text(machine_configured)}",
     ]
@@ -134,6 +134,37 @@ def render_ad_conflict_alert(
     return "\n".join(lines)
 
 
+def render_status_write_alert(
+    *,
+    project_id: str,
+    target_status: str,
+    error: str,
+    actor: str,
+    now: datetime,
+) -> str:
+    """状态写回表格失败时的告警（发管理员群）。
+
+    写状态是附加动作：通知已经发出去了 / 提审已经在跑了，这里只是告诉管理员
+    "表格里的状态没跟着改"，好去表格里手工补。
+    """
+    pid = escape_code_entity(project_id)
+    target = escape_markdown_v2(target_status or "—")
+    err = escape_markdown_v2(error or "unknown error")
+    who = escape_markdown_v2(actor or "—")
+    lines = [
+        "⚠️ *项目状态写回表格失败*",
+        f"▸ 项目编号：`{pid}`",
+        f"▸ 目标状态：{target}",
+        f"▸ 触发方：{who}",
+        f"▸ 错误：{err}",
+        "",
+        "主流程不受影响（通知已发出 / 提审在跑），但表格里的状态没跟着改，请手工补。",
+        "",
+        f"— `{now.astimezone(DISPLAY_TZ).strftime('%m-%d %H:%M')}` 状态写回",
+    ]
+    return "\n".join(lines)
+
+
 def render_gp_notify_alert(
     *,
     project_id: str,
@@ -143,16 +174,28 @@ def render_gp_notify_alert(
     """给 gp-packer-server 发通知失败时的告警(发管理员群)。
 
     项目本身已经创建成功(这不影响创建),只是对方没收到 App ID 变更通知。
+
+    转义：这个模板经 ``notify_alerts.alert_gp_notify_failed`` → ``_send_alert``
+    **直送** ``bot_service.send_message``（强制 MarkdownV2），那条路径不做转义，
+    所以这里必须自己转义干净（2026-12-09 复核：标题里的 ``gp-packer`` 和正文里的
+    半角括号没转义 → 整条被 Telegram 拒收，管理群永远收不到）。
     """
     pid = escape_code_entity(project_id)
     err = escape_markdown_v2(error or "unknown error")
+    title = escape_markdown_v2("gp-packer 通知发送失败")
+    hint1 = escape_markdown_v2(
+        "项目已创建成功(不受影响),但 gp-packer-server 没收到 App ID 变更通知。"
+    )
+    hint2 = escape_markdown_v2(
+        "请检查:token 是否带 notifications 授权 / 网络 / 对方限流(60 次每分钟)。"
+    )
     lines = [
-        "⚠️ *gp-packer 通知发送失败*",
+        f"⚠️ *{title}*",
         f"▸ 项目编号：`{pid}`",
         f"▸ 错误：{err}",
         "",
-        "项目已创建成功(不受影响),但 gp-packer-server 没收到 App ID 变更通知。",
-        "请检查:token 是否带 notifications 授权 / 网络 / 对方限流(60 次每分钟)。",
+        hint1,
+        hint2,
         "",
         f"— `{now.astimezone(DISPLAY_TZ).strftime('%m-%d %H:%M')}` 通知接口",
     ]

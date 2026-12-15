@@ -12,11 +12,12 @@
 - appid_candidates(project_id) - 按尝试顺序列出查找键（用于错误文案）
 - parse_properties(text) - 解析 Java .properties 文本为 dict（用于读 hashKey 等字段）
 
-错误层级：
+错误层级（定义在 :mod:`src.gp_packer_errors`，这里 re-export）：
 - GpPackerError 通用
 - GpPackerNotFound 404
 - GpPackerAuthError 401/403/410
 - GpPackerRateLimited 429
+- GpPackerConflict 409（同一 appid 已有构建在跑）
 """
 from __future__ import annotations
 
@@ -28,40 +29,38 @@ from urllib.parse import quote, urlsplit
 
 import httpx
 
+from src.gp_packer_builds import BuildsMixin
+from src.gp_packer_errors import (
+    GpPackerAuthError,
+    GpPackerConflict,
+    GpPackerError,
+    GpPackerNotFound,
+    GpPackerRateLimited,
+)
 
-class GpPackerError(Exception):
-    """Base error."""
-
-    def __init__(
-        self,
-        message: str,
-        *,
-        status: Optional[int] = None,
-        detail: Optional[str] = None,
-    ) -> None:
-        super().__init__(message)
-        self.status = status
-        self.detail = detail
-
-
-class GpPackerNotFound(GpPackerError):
-    """404 - appid 不在 server 上。"""
-
-
-class GpPackerAuthError(GpPackerError):
-    """401/403/410 - token 问题（invalid / forbidden / expired / revoked）。"""
-
-
-class GpPackerRateLimited(GpPackerError):
-    """429 - rate limit hit。"""
+__all__ = [
+    "GpPackerAuthError",
+    "GpPackerClient",
+    "GpPackerConflict",
+    "GpPackerError",
+    "GpPackerNotFound",
+    "GpPackerRateLimited",
+    "appid_candidates",
+    "extract_public_link",
+    "parse_properties",
+    "strip_paren_suffix",
+]
 
 
-class GpPackerClient:
+class GpPackerClient(BuildsMixin):
     """gp-packer-server async HTTP client.
 
     配置来自 AppConfig.gp_packer_token / gp_packer_base_url。
     token 为空时构造抛 ValueError;调用方应在路由层判断
     `app.state.gp_packer_client is None` 返回 503 而非构造空 client。
+
+    构建相关方法（create_build / get_build / list_builds）来自
+    :class:`src.gp_packer_builds.BuildsMixin`。
     """
 
     def __init__(
